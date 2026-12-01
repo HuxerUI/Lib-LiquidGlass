@@ -54,7 +54,40 @@ View VolumeControls() {
 ```
 
 - Use `GlassTabBar` for controlled selection with a draggable glass indicator.
-- Bind `UseGlassMenuAnchor()` to a trigger and call `ShowGlassMenu()` to animate a menu from that trigger.
+
+## Toolbars and popovers
+
+Put glass actions in `GlassToolbar` to share one backdrop. Each `GlassIconButton` takes an accessible label and uses
+the standard `OnClick()` binding. A standalone glass action draws its own surface.
+
+```cpp
+[[huxerui::composable]]
+View SceneToolbar(ImageVariant next_icon, ImageVariant filters_icon, std::function<void()> next_scene) {
+  auto popup = UsePopup();
+  auto anchor = glass::UseGlassPopoverAnchor();
+  auto show_filters = [popup, anchor] {
+    glass::ShowGlassPopover(popup, anchor, [](glass::GlassPopoverContext context) {
+      return Column {
+        Text("Scene filters").With(InheritForeground{}),
+        glass::GlassButton("Done").OnClick([context] { context.Dismiss(); }),
+      }.With(Padding(12.0F), Spacing(8.0F));
+    });
+  };
+  return glass::GlassToolbar({
+    glass::GlassIconButton(next_icon, "Next scene").OnClick(std::move(next_scene)),
+    glass::GlassIconButton(filters_icon, "Scene filters").OnClick(show_filters).With(anchor),
+  });
+}
+```
+
+`ShowGlassPopover()` traps focus by default and animates dismissal on outside presses and cancel requests.
+Pass an optional callback to `context.Dismiss()` to run an action after successful dismissal.
+`ShowGlassMenu()` takes the same anchor type and adds arrow-key navigation for menu items.
+
+Set `GlassStyle` with `ThemeDefinition::Set()` to style actions, toolbars, and popovers together. The dark default,
+`GlassStyle::Light()`, and `GlassStyle::HighContrast()` are starting points. `GlassBackdropMode::Blur` uses only
+Gaussian blur, and `GlassBackdropMode::Solid` draws an opaque fill without sampling the backdrop. Reduced motion is
+controlled separately by the HuxerUI theme.
 
 ## Custom glass effects
 
@@ -67,6 +100,9 @@ View DetailsButton(State<bool> show_details) {
       .With(glass::GlassSurface{}, glass::GlassPress{}, CornerRadius(16.0F));
 }
 ```
+
+Set `GlassSurface{.use_theme_tint = true}` for a custom surface that inherits the current tint and solid fill.
+An explicitly tinted surface uses its own color and inherits the backdrop mode and border.
 
 Use `MakeFilter()` when you need to draw the effect in a specific region. Place the Canvas above the content you want to sample. Pass the destination rectangle and corner radii to `DrawBackdrop()`.
 
@@ -95,7 +131,9 @@ From the library root, run the preview. Replace `macos` with your target platfor
 huxerui run macos
 ```
 
-The [preview](examples/preview/src/app.cpp) demonstrates the glass controls, a draggable tab indicator, an animated anchored menu, and a reduced-motion toggle.
+The [preview](examples/preview/src/app.cpp) includes a shared toolbar, an animated menu, and a custom filters popover.
+Use Filters to switch the light background, backdrop mode, or ribbon visibility. The slider, draggable tabs, and
+independent reduced-motion switch are available on the main screen.
 
 ## License
 

@@ -14,19 +14,27 @@ export module LiquidGlass;
 export import huxerui;
 
 export namespace huxerui::liquidglass {
+    using huxerui::liquidglass::GlassBackdropMode;
     using huxerui::liquidglass::GlassButton;
+    using huxerui::liquidglass::GlassIconButton;
     using huxerui::liquidglass::GlassMenu;
-    using huxerui::liquidglass::GlassMenuAnchor;
     using huxerui::liquidglass::GlassMenuItem;
+    using huxerui::liquidglass::GlassPopover;
+    using huxerui::liquidglass::GlassPopoverAnchor;
+    using huxerui::liquidglass::GlassPopoverContext;
+    using huxerui::liquidglass::GlassPopoverFactory;
     using huxerui::liquidglass::GlassPress;
     using huxerui::liquidglass::GlassSlider;
     using huxerui::liquidglass::GlassSliderRange;
+    using huxerui::liquidglass::GlassStyle;
     using huxerui::liquidglass::GlassSurface;
     using huxerui::liquidglass::GlassSwitch;
     using huxerui::liquidglass::GlassTabBar;
     using huxerui::liquidglass::GlassTabItem;
+    using huxerui::liquidglass::GlassToolbar;
     using huxerui::liquidglass::MakeFilter;
     using huxerui::liquidglass::Options;
     using huxerui::liquidglass::ShowGlassMenu;
-    using huxerui::liquidglass::UseGlassMenuAnchor;
+    using huxerui::liquidglass::ShowGlassPopover;
+    using huxerui::liquidglass::UseGlassPopoverAnchor;
 }

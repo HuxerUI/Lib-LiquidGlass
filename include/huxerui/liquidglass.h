@@ -1,10 +1,14 @@
 #pragma once
 
 /// @file
-/// @brief Liquid glass materials, controls, and anchored menus for HuxerUI.
+/// @brief Liquid glass materials, controls, and anchored popovers for HuxerUI.
 ///
-/// Include <huxerui/liquidglass.h> and link HuxerUI::LiquidGlass. Use the controls directly or compose a custom
-/// control with GlassSurface and GlassPress. Refraction requires shader support and a readable backdrop.
+/// Include <huxerui/liquidglass.h> and link HuxerUI::LiquidGlass, or import LiquidGlass in an mcpp project.
+/// Use the ready-made controls or compose a custom control with GlassSurface and GlassPress. Supply a GlassStyle
+/// through the active theme to configure glass actions, toolbars, tab bars, and popovers together.
+///
+/// Refraction requires shader support and a readable backdrop. A backdrop filter samples pixels already drawn in
+/// the same rendering slice. The surface tint and border are composed independently of the sampled pixels.
 
 #include <cstddef>
 #include <functional>
@@ -39,42 +43,95 @@ struct Options {
 
 /// @brief Creates a reusable filter for Backdrop or PaintContext::DrawBackdrop().
 ///
-/// Set the destination bounds and corner radii when applying the filter. If the shader cannot run, the renderer
-/// can use the requested Gaussian blur or leave the backdrop unchanged when it cannot read the source pixels.
+/// Set the destination bounds and corner radii when applying the filter. The filter uses the supplied optical
+/// parameters directly. If the shader cannot run, the renderer can use the requested Gaussian blur. An unreadable
+/// backdrop leaves the destination pixels intact.
 /// @param options Optical parameters for the blur, refraction, and rim.
 /// @return A filter value that can be applied to multiple surfaces.
 /// @throws std::invalid_argument If an option violates its documented range or the sampling range is not finite.
 BackdropFilter MakeFilter(Options options = {});
 
+/// @brief Controls how styled glass surfaces sample the backdrop.
+enum class GlassBackdropMode {
+  /// Samples the backdrop with the material's refraction shader where supported.
+  Refraction,
+  /// Samples the backdrop with Gaussian blur using the material's standard deviation.
+  Blur,
+  /// Draws an opaque fill without sampling the backdrop.
+  Solid,
+};
+
+/// @brief Inherited appearance for glass actions, toolbars, tab bars, and popovers.
+///
+/// Install with ThemeDefinition::Set(). The default style is dark. Choose the backdrop mode here and control
+/// reduced motion through the window's theme. A custom GlassSurface can opt into the inherited tint and solid fill.
+/// @see GlassSurface, GlassBackdropMode
+struct GlassStyle {
+  /// Backdrop sampling mode for surfaces and popovers that use this style.
+  GlassBackdropMode backdrop = GlassBackdropMode::Refraction;
+  /// Translucent fill applied over the backdrop in refraction and blur modes.
+  Color tint = Color::Rgb(18, 22, 36, 0.60F);
+  /// Fill color for solid mode. Surfaces render this color at full opacity.
+  Color solid_fill = Color::Rgb(24, 31, 48);
+  /// Foreground for glass action labels, tintable icons, and menu items.
+  Color foreground = Color::White();
+  /// Color of the material's outline.
+  Color border = Color::Rgb(240, 249, 255, 0.23F);
+  /// Outline color shown while a glass action or menu item has visible focus.
+  Color focus = Color::Rgb(177, 225, 255);
+  /// Fill shown while a hover-capable pointer targets a glass action or menu item.
+  Color hover = Color::Rgb(240, 250, 255, 0.085F);
+  /// Rounded fill behind the tabs and selection indicator in GlassTabBar().
+  Color tab_bar_fill = Color::Rgb(14, 20, 36, 0.25F);
+
+  /// @brief Returns the dark style used when no GlassStyle is supplied by the active theme.
+  /// @return A dark style with refraction enabled.
+  static GlassStyle Default();
+
+  /// @brief Creates a light glass style with a dark foreground and focus outline.
+  /// @return A light style with refraction enabled.
+  static GlassStyle Light();
+
+  /// @brief Creates a solid style with a black fill, white foreground, and prominent focus outline.
+  /// @return A high-contrast style with solid fill enabled.
+  static GlassStyle HighContrast();
+
+  bool operator==(const GlassStyle& other) const = default;
+};
+
 /// @brief A modifier that applies a glass backdrop, translucent tint, and fine border.
 ///
 /// Apply with View::With(). Use CornerRadius to shape the backdrop and border. The tint and border also draw when
-/// the backdrop is unavailable.
+/// the backdrop is unavailable. The inherited GlassStyle supplies the backdrop mode and border.
 struct GlassSurface {
-  /// Optical settings passed to MakeFilter() when the modifier is applied.
+  /// Optical settings for refraction mode. Blur mode uses only blur_sigma.
   Options optics{.blur_sigma = 3.0F, .refraction = 7.0F, .edge_width = 10.0F,
                  .dispersion = 0.35F, .highlight = 0.44F};
   /// Overlay color drawn between the filtered backdrop and the View's content.
   Color tint = Color::Rgb(18, 22, 36, 0.18F);
+  /// True to use the inherited style's tint and solid fill. With false, solid mode uses tint at full opacity.
+  bool use_theme_tint = false;
 
-  /// Applies the material during modifier configuration. Invalid optics are reported by MakeFilter().
+  /// @brief Applies the filter, fill, and border for the inherited backdrop mode.
+  /// @param context Modifier configuration for the current View.
+  /// @throws std::invalid_argument If the optical settings used by the active mode are invalid.
   void Configure(ModifierContext& context) const;
 };
 
 /// @brief Adds a contact highlight and spring scale to an existing interactive View.
 ///
-/// Apply with View::With() to a View that already has activation behavior. The modifier replaces its indication
-/// with a glass hover fill and reacts to pointer and keyboard presses. Layout size and activation stay with the
-/// host View. Reduced motion suppresses the scale while keeping the highlight.
+/// Apply with View::With() to a View that already has activation behavior. Glass hover and focus feedback replace
+/// the existing indication. Pointer and keyboard presses trigger a highlight and a presentation scale, while the
+/// host View keeps its activation behavior and layout size. Reduced motion suppresses the scale.
 struct GlassPress {
-  /// Retained interaction and painting behavior managed by HuxerUI.
   class Extension final : public NodeExtension {
   public:
-    Extension(ViewNode&, const GlassPress&);
-    void Update(ViewNode&, const GlassPress&);
-    void OnInteraction(ViewNode&, const InteractionState&, const std::optional<InteractionEvent>&) override;
-    FrameResult OnFrame(ViewNode&, const FrameInfo&) override;
-    void PaintBehindContent(const ViewNode&, PaintContext&) const override;
+    Extension(ViewNode& node, const GlassPress& modifier);
+    void Update(ViewNode& node, const GlassPress& modifier);
+    void OnInteraction(ViewNode& node, const InteractionState& state,
+                       const std::optional<InteractionEvent>& event) override;
+    FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override;
+    void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override;
 
   private:
     MotionController scale_{1.0F};
@@ -83,19 +140,38 @@ struct GlassPress {
     bool pressed_ = false;
   };
 
-  /// Applies the glass indication during modifier configuration.
+  /// @brief Applies the hover and focus indication from the inherited GlassStyle.
+  /// @param context Modifier configuration for the current View.
   void Configure(ModifierContext& context) const;
 
-  bool operator==(const GlassPress&) const = default;
+  bool operator==(const GlassPress& other) const = default;
 };
 
 /// @brief Presents a glass action button with a press highlight and spring scale.
 ///
 /// Bind activation with View::OnClick() and use Enabled to control availability. The button uses the standard
-/// HuxerUI button behavior for pointer, keyboard, and accessibility activation.
+/// HuxerUI button behavior for pointer, keyboard, and accessibility activation. Inside GlassToolbar it shares
+/// the toolbar's material.
 /// @param label Visible label and accessible name of the action.
 /// @return A button View ready to compose.
 View GlassButton(StringVariant label);
+
+/// @brief Presents an image-only action with standard HuxerUI activation and glass feedback.
+///
+/// Supply an accessible name and bind activation with View::OnClick(). Use a vector image for theme tinting.
+/// In a GlassToolbar, this button shares the toolbar's material.
+/// @param icon Image displayed by the button.
+/// @param semantic_label Accessible name describing the action.
+/// @return A focusable icon button View ready to compose.
+View GlassIconButton(ImageVariant icon, StringVariant semantic_label);
+
+/// @brief Arranges actions horizontally over a single glass surface.
+///
+/// Accepts arbitrary views, including GlassIconButton and GlassButton. Glass actions retain individual interaction
+/// and focus feedback while sharing the toolbar's backdrop.
+/// @param actions Child views in layout and keyboard traversal order.
+/// @return A horizontal toolbar View with a shared glass surface.
+View GlassToolbar(std::vector<View> actions);
 
 /// @brief Presents a labeled glass switch whose checked value is owned by the caller.
 ///
@@ -118,7 +194,7 @@ struct GlassSliderRange {
   /// increments of one percent of the range. Both endpoints remain reachable when a step is set.
   std::optional<float> step;
 
-  bool operator==(const GlassSliderRange&) const = default;
+  bool operator==(const GlassSliderRange& other) const = default;
 };
 
 /// @brief Presents a horizontal glass slider whose value is owned by the caller.
@@ -153,6 +229,7 @@ struct GlassTabItem {
 /// The indicator follows a drag and previews the target. Releasing the drag, activating a tab, or navigating with
 /// Left and Right while a tab has focus requests a new index. The indicator settles at the supplied selection.
 /// On shader-capable renderers it refracts nearby labels and icons. Call from the application or another composable.
+/// Set GlassStyle::tab_bar_fill in the active theme to customize the rounded background.
 /// @param items Nonempty list of tab content in display order.
 /// @param selected Current authoritative zero-based index.
 /// @param on_changed Handler that receives a requested zero-based index.
@@ -180,41 +257,133 @@ struct GlassMenuItem {
 /// @throws std::invalid_argument If items is empty or an enabled item has no callback.
 PopupFactory GlassMenu(std::vector<GlassMenuItem> items);
 
-/// @brief Tracks the presentation bounds of the trigger for a glass menu.
+/// @brief Identifies a presented glass popover and lets its content request animated dismissal.
 ///
-/// Create with UseGlassMenuAnchor(), then bind to one trigger with View::With(). The trigger must be mounted in the
-/// same window as the popup when ShowGlassMenu() is called.
-class GlassMenuAnchor {
+/// The content factory receives this context when its popup is presented. Capture a copy in event handlers
+/// that close the popup from the UI thread.
+class GlassPopoverContext {
 public:
-  /// Retained geometry tracking managed by HuxerUI.
+  /// @brief Identifies the layer associated with this context.
+  /// @return The identifier assigned to the presented popup layer.
+  LayerId Id() const noexcept { return id_; }
+
+  /// @brief Requests animated dismissal from the owning UI thread.
+  ///
+  /// The first dismissal request takes effect. Later requests and calls on a retired context are ignored.
+  /// @param on_dismissed Optional callback invoked on the UI thread after the animation and successful dismissal.
+  /// @throws std::logic_error If an active context is used from outside its owning UI thread.
+  void Dismiss(std::function<void()> on_dismissed = {}) const;
+
+private:
+  GlassPopoverContext(LayerId id, std::function<void(std::function<void()>)> dismiss);
+
+  LayerId id_;
+  std::function<void(std::function<void()>)> dismiss_;
+
+  friend struct GlassPopoverAccess;
+};
+
+/// @brief Builds custom popover content in the popup's composition scope.
+///
+/// The factory receives the popup's context. Return the View hierarchy to present inside the glass surface.
+using GlassPopoverFactory = std::function<View(GlassPopoverContext)>;
+
+/// @brief Creates a glass popup factory around arbitrary View content.
+///
+/// Present the returned factory with PopupHandle::Show(). The content can request animated dismissal through
+/// GlassPopoverContext. Use ShowGlassPopover() to animate outside presses and cancellation as well.
+/// @param content Nonempty factory that builds the View to present.
+/// @return A popup factory that applies the glass surface and presentation animations.
+/// @throws std::invalid_argument If content is empty.
+PopupFactory GlassPopover(GlassPopoverFactory content);
+
+/// @brief Tracks the presentation bounds of the trigger for a glass popover or menu.
+///
+/// Create with UseGlassPopoverAnchor(), then bind to one trigger with View::With().
+/// The trigger must be mounted in the same window as the popup when it is shown.
+class GlassPopoverAnchor {
+public:
+  /// @brief Retained geometry tracking managed by HuxerUI.
   class Extension final : public NodeExtension {
   public:
-    Extension(ViewNode&, const GlassMenuAnchor& anchor);
-    void Update(ViewNode&, const GlassMenuAnchor& anchor);
-    PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override;
+    /// @brief Initializes geometry tracking for the mounted trigger.
+    /// @param node View that owns the extension.
+    /// @param anchor Anchor declaration attached to the trigger.
+    Extension(ViewNode& node, const GlassPopoverAnchor& anchor);
+
+    /// @brief Updates the retained destination for the trigger's presentation bounds.
+    /// @param node View that owns the extension.
+    /// @param anchor Current anchor declaration.
+    void Update(ViewNode& node, const GlassPopoverAnchor& anchor);
+
+    /// @brief Records the trigger's presentation bounds in window coordinates.
+    /// @param node Mounted trigger whose geometry was resolved for the current frame.
+    /// @param measurer Text measurer supplied by the framework for this geometry callback.
+    /// @return PaintInvalidation::None. Tracking updates the anchor geometry only.
+    PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override;
 
   private:
     std::shared_ptr<Rect> bounds_;
   };
 
-  /// Binds the trigger handle during modifier configuration.
+  /// @brief Binds the trigger handle to the current View.
+  /// @param context Modifier configuration for the trigger.
   void Configure(ModifierContext& context) const;
-  bool operator==(const GlassMenuAnchor&) const = default;
+
+  bool operator==(const GlassPopoverAnchor& other) const = default;
 
 private:
-  GlassMenuAnchor(ViewHandle target, std::shared_ptr<Rect> bounds);
+  GlassPopoverAnchor(ViewHandle target, std::shared_ptr<Rect> bounds);
 
   ViewHandle target_;
   std::shared_ptr<Rect> bounds_;
 
-  friend GlassMenuAnchor UseGlassMenuAnchor();
-  friend LayerId ShowGlassMenu(const PopupHandle&, const GlassMenuAnchor&, std::vector<GlassMenuItem>, PopupOptions);
+  friend GlassPopoverAnchor UseGlassPopoverAnchor();
+  friend LayerId ShowGlassPopover(const PopupHandle&, const GlassPopoverAnchor&, GlassPopoverFactory, PopupOptions);
 };
 
-/// @brief Retains a glass menu anchor in the active window composition.
-/// @return A modifier to attach to the View that opens the menu.
+/// @brief Retains an anchor for a glass popover or menu in the active window composition.
+///
+/// Attach the returned modifier to the trigger with View::With(). Pass it to ShowGlassPopover() or ShowGlassMenu()
+/// while the trigger is mounted in the same window.
+/// @return A modifier that tracks the trigger's presentation bounds.
 /// @throws std::logic_error If there is no active window composition.
-GlassMenuAnchor UseGlassMenuAnchor();
+GlassPopoverAnchor UseGlassPopoverAnchor();
+
+/// @brief Shows a glass popover positioned relative to a mounted View.
+///
+/// Entry and dismissal use a scale animation and honor reduced motion. When enabled, outside presses and cancel
+/// requests start animated dismissal. Set PopupOptions::on_dismiss_request to handle those requests yourself.
+/// @param popup Popup presenter for the window that owns the anchor.
+/// @param anchor Handle bound to the mounted View that positions the popover.
+/// @param content Nonempty factory that builds the View to present.
+/// @param options Popup placement, focus, and dismissal policy. The default traps focus.
+/// @return Identifier of the presented popup layer.
+/// @throws std::invalid_argument If content is empty or placement values are invalid.
+/// @throws std::logic_error If the anchor is unavailable or belongs to another window, or the call is off the UI thread.
+LayerId ShowGlassPopover(
+    const PopupHandle& popup,
+    const ViewHandle& anchor,
+    GlassPopoverFactory content,
+    PopupOptions options = {.trap_focus = true}
+);
+
+/// @brief Shows a glass popover that grows from and retracts toward the mounted trigger.
+///
+/// Uses the same placement, dismissal policy, and reduced-motion handling as the ViewHandle overload.
+/// @param popup Popup presenter for the window that owns the trigger.
+/// @param anchor Anchor created with UseGlassPopoverAnchor() and attached to the mounted trigger.
+/// @param content Nonempty factory that builds the View to present.
+/// @param options Popup placement, focus, and dismissal policy. The default traps focus.
+/// @return Identifier of the presented popup layer.
+/// @throws std::invalid_argument If content is empty or placement values are invalid.
+/// @throws std::logic_error If the trigger is unavailable or belongs to another window, or the call is off the UI thread.
+LayerId ShowGlassPopover(
+    const PopupHandle& popup,
+    const GlassPopoverAnchor& anchor,
+    GlassPopoverFactory content,
+    PopupOptions options = {.trap_focus = true}
+);
 
 /// @brief Shows a glass action menu positioned relative to a mounted View.
 ///
@@ -239,7 +408,7 @@ LayerId ShowGlassMenu(
 ///
 /// Uses the same placement, dismissal policy, and reduced-motion handling as the ViewHandle overload.
 /// @param popup Popup presenter for the window that owns the trigger.
-/// @param anchor Anchor created with UseGlassMenuAnchor() and attached to the mounted trigger.
+/// @param anchor Anchor created with UseGlassPopoverAnchor() and attached to the mounted trigger.
 /// @param items Nonempty list of actions in display order.
 /// @param options Popup placement, focus, and dismissal policy. The default traps focus.
 /// @return Identifier of the presented popup layer.
@@ -247,7 +416,7 @@ LayerId ShowGlassMenu(
 /// @throws std::logic_error If the trigger is unavailable or belongs to another window, or the call is off the UI thread.
 LayerId ShowGlassMenu(
     const PopupHandle& popup,
-    const GlassMenuAnchor& anchor,
+    const GlassPopoverAnchor& anchor,
     std::vector<GlassMenuItem> items,
     PopupOptions options = {.trap_focus = true}
 );

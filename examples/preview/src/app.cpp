@@ -5,12 +5,14 @@
 #include <utility>
 #include <vector>
 
+#include <app_resources.h>
 #include <huxerui/huxerui.h>
 #include <huxerui/liquidglass.h>
 
 namespace {
 
 using namespace huxerui;
+namespace glass = huxerui::liquidglass;
 
 struct Scene {
   const char* tab;
@@ -18,18 +20,19 @@ struct Scene {
   const char* description;
   Color atmosphere;
   Color reflection;
+  const ImageResource& icon;
 };
 
 constexpr std::array scenes{
     Scene{"Aurora", "Northern Light", "A soft aurora over a quiet horizon.",
-          Color::Rgb(95, 96, 215), Color::Rgb(84, 226, 196)},
+          Color::Rgb(95, 96, 215), Color::Rgb(84, 226, 196), app::images::aurora},
     Scene{"Dusk", "Violet Horizon", "Coral light at the edge of evening.",
-          Color::Rgb(134, 71, 190), Color::Rgb(244, 138, 129)},
+          Color::Rgb(134, 71, 190), Color::Rgb(244, 138, 129), app::images::dusk},
     Scene{"Tide", "Emerald Tide", "Blue light dissolving into green.",
-          Color::Rgb(34, 100, 172), Color::Rgb(108, 213, 147)},
+          Color::Rgb(34, 100, 172), Color::Rgb(108, 213, 147), app::images::tide},
 };
 
-Bitmap MakeSky(const Scene& scene) {
+Bitmap MakeSky(const Scene& scene, bool light) {
   constexpr int width = 280;
   constexpr int height = 512;
   Bytes pixels;
@@ -52,7 +55,8 @@ Bitmap MakeSky(const Scene& scene) {
       const float texture = static_cast<float>((x * 11 + y * 17 + (x * y) % 37) % 19 - 9) * 0.00074F;
       const auto channel = [&](float atmosphere, float highlight, float base) {
         const float value = base + (atmosphere - base) * (broad + left * (1.0F - broad));
-        const float blended = value + (highlight - value) * (reflection + header_reflection) + texture;
+        float blended = value + (highlight - value) * (reflection + header_reflection) + texture;
+        if (light) blended = std::lerp(blended, 1.0F, 0.80F);
         return static_cast<std::byte>(std::lround(std::clamp(blended, 0.0F, 1.0F) * 255.0F));
       };
       pixels.insert(pixels.end(), {
@@ -69,107 +73,173 @@ Bitmap MakeSky(const Scene& scene) {
 struct Atmosphere {
   class Extension final : public NodeExtension {
   public:
-    Extension(ViewNode&, const Atmosphere& atmosphere) : scene_(atmosphere.scene), intensity_(atmosphere.intensity) {}
+    Extension(ViewNode&, const Atmosphere& atmosphere)
+        : scene_(atmosphere.scene), intensity_(atmosphere.intensity), light_(atmosphere.light) {}
 
     void Update(ViewNode&, const Atmosphere& atmosphere) {
-      if (scene_ == atmosphere.scene && intensity_ == atmosphere.intensity) return;
+      if (scene_ == atmosphere.scene && intensity_ == atmosphere.intensity && light_ == atmosphere.light) return;
       scene_ = atmosphere.scene;
       intensity_ = atmosphere.intensity;
+      light_ = atmosphere.light;
       InvalidatePaint(PaintInvalidation::Content);
     }
 
-    FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
-      if (frame.reduced_motion) return {};
-      if (frame.delta_time > 0.0) {
+    FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override {
+      FrameResult result;
+      if (!frame.reduced_motion) {
         phase_ = std::fmod(phase_ + static_cast<float>(frame.delta_time) * 0.38F, 6.283185F);
-        InvalidatePaint(PaintInvalidation::Content);
+        result.wake_after = 1.0 / 30.0;
       }
-      return {.wake_after = 1.0 / 30.0};
+      result.presentation_transform.translate_x = -node.Bounds().width * std::sin(phase_) * 0.019F;
+      return result;
     }
 
     void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
       const Rect bounds = node.Bounds();
       const auto& scene = scenes[scene_];
-      paint.PushClip(bounds);
       static const auto skies = [] {
-        std::array<Bitmap, scenes.size()> images;
-        for (std::size_t i = 0; i < scenes.size(); ++i) images[i] = MakeSky(scenes[i]);
+        std::array<std::array<Bitmap, scenes.size()>, 2> images;
+        for (std::size_t i = 0; i < scenes.size(); ++i) {
+          images[0][i] = MakeSky(scenes[i], false);
+          images[1][i] = MakeSky(scenes[i], true);
+        }
         return images;
       }();
-      const float drift = std::sin(phase_);
-      paint.DrawImage(skies[scene_],
-                      {-bounds.width * (0.048F + drift * 0.019F), -bounds.height * 0.03F,
+      paint.DrawImage(skies[light_][scene_],
+                      {-bounds.width * 0.048F, -bounds.height * 0.03F,
                        bounds.width * 1.10F, bounds.height * 1.06F});
       const float w = bounds.width;
       const float h = bounds.height;
-      for (int index = 0; index < 19; ++index) {
+      const float overscan = std::max(12.0F, w * 0.02F);
+      const Color ribbon_color = light_ ? Color::Rgb(75, 102, 160) : Color::Rgb(197, 222, 252);
+      for (int index = 0; index < 19 && intensity_ > 0.0F; ++index) {
         const float n = static_cast<float>(index);
         const float y = h * (0.66F + n * 0.023F);
-        const float bend = 0.10F + drift * 0.018F;
         Path ribbon;
-        ribbon.MoveTo({-12.0F, y - h * 0.12F})
-            .CubicTo({w * 0.30F, y + h * 0.10F}, {w * 0.51F, y - h * bend}, {w + 12.0F, y - h * 0.16F});
-        Color color = index % 3 == 0 ? scene.reflection : Color::Rgb(197, 222, 252);
+        ribbon.MoveTo({-overscan, y - h * 0.12F})
+            .CubicTo({w * 0.30F, y + h * 0.10F}, {w * 0.51F, y - h * 0.10F}, {w + overscan, y - h * 0.16F});
+        Color color = index % 3 == 0 ? scene.reflection : ribbon_color;
         color.alpha = ((index % 3 == 0 ? 0.44F : 0.27F) - n * 0.010F) * intensity_;
         paint.StrokePath(std::move(ribbon), color, StrokeStyle{.width = index % 3 == 0 ? 1.15F : 0.65F});
       }
       for (int index = 0; index < 32; ++index) {
         const float x = static_cast<float>((101 + index * 73) % 619) * w / 619.0F;
         const float y = static_cast<float>((17 + index * 41) % 359) * h / 359.0F;
+        const float alpha = index % 7 == 0 ? 0.54F : 0.22F;
         paint.DrawCircle({x, y}, index % 7 == 0 ? 1.15F : 0.55F,
-                         Color::Rgb(225, 245, 255, index % 7 == 0 ? 0.54F : 0.22F));
+                         light_ ? Color::Rgb(95, 118, 167, alpha) : Color::Rgb(225, 245, 255, alpha));
       }
-      paint.PopClip();
     }
 
   private:
     std::size_t scene_;
     float intensity_;
+    bool light_;
     float phase_ = 0.0F;
   };
 
   std::size_t scene;
   float intensity;
+  bool light;
   bool operator==(const Atmosphere&) const = default;
 };
 
-View TabIcon(std::size_t index) {
-  static const auto icons = [] {
-    const std::array<Path, scenes.size()> paths{
-        Path().MoveTo({2, 14}).CubicTo({6, 3}, {11, 7}, {16, 3})
-            .MoveTo({3, 16}).CubicTo({7, 8}, {12, 12}, {16, 8}),
-        Path().MoveTo({3, 12}).LineTo({15, 12}).MoveTo({5, 15}).LineTo({13, 15})
-            .MoveTo({5, 12}).CubicTo({5, 6}, {13, 6}, {13, 12}).MoveTo({9, 3}).LineTo({9, 5}),
-        Path().MoveTo({2, 8}).CubicTo({5, 3}, {7, 3}, {9, 8}).CubicTo({11, 13}, {14, 13}, {16, 8})
-            .MoveTo({2, 13}).CubicTo({5, 8}, {7, 8}, {9, 13}).CubicTo({11, 18}, {14, 18}, {16, 13}),
-    };
-    std::array<VectorAsset, scenes.size()> assets;
-    for (std::size_t i = 0; i < paths.size(); ++i) {
-      assets[i] = VectorAsset::Create(Size{18.0F, 18.0F}, [&](VectorBuilder& builder) {
-        builder.StrokePath(paths[i], Color::White(), StrokeStyle{.width = 1.45F});
-      });
-    }
-    return assets;
-  }();
-  return Image(icons[index]).With(Frame{.width = 18.0F, .height = 18.0F});
+struct PreviewFilters {
+  glass::GlassBackdropMode backdrop = glass::GlassBackdropMode::Refraction;
+  bool light_background = false;
+  bool show_ribbons = true;
+
+  bool operator==(const PreviewFilters&) const = default;
+};
+
+[[huxerui::composable]]
+View FilterPanel(glass::GlassPopoverContext popover, State<PreviewFilters> filters) {
+  const PreviewFilters& initial = filters;
+  const auto draft = UseState(initial);
+  const PreviewFilters& current = draft;
+  const auto& style = UseEnvironment<glass::GlassStyle>();
+  static constexpr std::array modes{
+      glass::GlassBackdropMode::Refraction, glass::GlassBackdropMode::Blur, glass::GlassBackdropMode::Solid,
+  };
+  const auto mode = std::ranges::find(modes, current.backdrop) - modes.begin();
+
+  Color mode_fill = style.solid_fill;
+  mode_fill.alpha = 0.32F;
+  Color active_fill = style.focus;
+  active_fill.alpha = 0.20F;
+  Color active_border = style.focus;
+  active_border.alpha = 0.54F;
+  const Indication mode_indication{
+      .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 2.0F}},
+      .hover = IndicationLayer{.fill = style.hover},
+  };
+  ThemeDefinition mode_theme;
+  mode_theme.Set(SegmentedButtonStyle{
+      .background = mode_fill,
+      .selected_background = active_fill,
+      .label_style = TextStyle{Font::System(13.0F), style.foreground},
+      .selected_label = style.foreground,
+      .border = Border{.color = style.border},
+      .selected_border = Border{.color = active_border},
+      .padding = EdgeInsets::Symmetric(8.0F, 6.0F),
+      .minimum_height = 36.0F,
+      .corner_radii = CornerRadii{18.0F},
+      .indication = mode_indication,
+      .selected_indication = mode_indication,
+  });
+
+  return Column {
+    Text("Preview filters", TextRole::Title).With(Foreground(style.foreground)),
+    Theme(
+        std::move(mode_theme),
+        SegmentedButton({"Refraction", "Blur", "Solid"}, static_cast<std::size_t>(mode)).OnChanged([draft](std::size_t next) {
+          draft.Update([next](PreviewFilters& value) { value.backdrop = modes[next]; });
+        })
+    ),
+    glass::GlassSwitch("Light background", current.light_background, [draft](bool next) {
+      draft.Update([next](PreviewFilters& value) { value.light_background = next; });
+    }).With(Foreground(style.foreground)),
+    glass::GlassSwitch("Show ribbons", current.show_ribbons, [draft](bool next) {
+      draft.Update([next](PreviewFilters& value) { value.show_ribbons = next; });
+    }).With(Foreground(style.foreground)),
+    Row {
+      glass::GlassButton("Cancel").OnClick([popover] { popover.Dismiss(); }),
+      glass::GlassButton("Apply filters").OnClick([popover, filters, draft] {
+        const PreviewFilters applied = draft;
+        popover.Dismiss([filters, applied] { filters = applied; });
+      }),
+    }.With(Spacing(8.0F), MainAlign(MainAxisAlignment::End)),
+  }.With(Frame{.width = 274.0F}, Padding(12.0F), Spacing(8.0F), CrossAlign(CrossAxisAlignment::Stretch));
 }
 
 [[huxerui::composable]]
-View ActionsButton(
-    State<std::array<bool, scenes.size()>> saved, State<std::size_t> selection, State<bool> reduce_motion
+View PreviewToolbar(
+    State<std::size_t> selection,
+    State<bool> reduce_motion,
+    State<PreviewFilters> filters
 ) {
-  auto popup = UsePopup();
-  auto menu_anchor = liquidglass::UseGlassMenuAnchor();
-  return liquidglass::GlassButton("Actions").OnClick([popup, menu_anchor, saved, selection, reduce_motion] {
-    const std::size_t selected = selection;
-    liquidglass::ShowGlassMenu(popup, menu_anchor, {
-        {saved->at(selected) ? "Unsave scene" : "Save scene", [saved, selected] {
-           saved.Update([selected](auto& values) { values[selected] = !values[selected]; });
-        }},
-        {"Next scene", [selection] { selection = (selection + 1) % scenes.size(); }},
-        {reduce_motion ? "Enable animations" : "Reduce motion", [reduce_motion] { reduce_motion = !reduce_motion; }},
-    }, {.gap = 10.0F, .trap_focus = true});
-  }).With(menu_anchor);
+  const auto popup = UsePopup();
+  const auto filter_anchor = glass::UseGlassPopoverAnchor();
+  const auto menu_anchor = glass::UseGlassPopoverAnchor();
+
+  return glass::GlassToolbar({
+      glass::GlassIconButton(app::images::next_scene, "Next scene")
+          .OnClick([selection] { selection = (selection + 1) % scenes.size(); })
+          .With(Tooltip("Next scene")),
+      glass::GlassIconButton(app::images::filters, "Filters").OnClick([popup, filter_anchor, filters] {
+        glass::ShowGlassPopover(popup, filter_anchor, [filters](glass::GlassPopoverContext context) {
+          return FilterPanel(std::move(context), filters);
+        }, {.gap = 10.0F, .trap_focus = true});
+      }).With(filter_anchor, Tooltip("Filters")),
+      glass::GlassIconButton(app::images::more, "More actions").OnClick([popup, menu_anchor, reduce_motion, filters] {
+        glass::ShowGlassMenu(popup, menu_anchor, {
+            {filters->light_background ? "Dark background" : "Light background", [filters] {
+               filters.Update([](PreviewFilters& value) { value.light_background = !value.light_background; });
+            }},
+            {reduce_motion ? "Enable animations" : "Reduce motion", [reduce_motion] { reduce_motion = !reduce_motion; }},
+        }, {.gap = 10.0F, .trap_focus = true});
+      }).With(menu_anchor, Tooltip("More actions")),
+  });
 }
 
 [[huxerui::composable]]
@@ -178,66 +248,76 @@ View Preview() {
   auto intensity = UseState(0.82F);
   auto selection = UseState<std::size_t>(0);
   auto saved = UseState(std::array<bool, scenes.size()>{});
+  auto filters = UseState(PreviewFilters{});
   const std::size_t selected = selection;
   const auto& scene = scenes[selected];
   const bool is_saved = saved->at(selected);
+  const PreviewFilters filter = filters;
+  const auto title_color = filter.light_background ? Color::Rgb(20, 31, 54) : Color::White();
+  const auto body_color = filter.light_background ? Color::Rgb(47, 62, 92) : Color::Rgb(215, 229, 250);
 
   const auto& inherited_theme = UseTheme();
   auto theme = inherited_theme;
   theme.motion.reduced_motion = theme.motion.reduced_motion || reduce_motion;
   ThemeDefinition definition(std::move(theme));
+  auto glass_style = filter.light_background ? glass::GlassStyle::Light() : glass::GlassStyle::Default();
+  glass_style.backdrop = filter.backdrop;
+  definition.Set(glass_style);
   // The setting changes motion for the preview. The switch follows the inherited motion preference.
   ThemeDefinition switch_definition(inherited_theme);
   definition.Set(SystemBarsAppearance{
       .status_bar_background = Color::Transparent(),
       .navigation_bar_background = Color::Transparent(),
-      .status_bar_content = SystemBarContentBrightness::Light,
-      .navigation_bar_content = SystemBarContentBrightness::Light,
+      .status_bar_content = filter.light_background ? SystemBarContentBrightness::Dark : SystemBarContentBrightness::Light,
+      .navigation_bar_content = filter.light_background ? SystemBarContentBrightness::Dark : SystemBarContentBrightness::Light,
   });
 
-  std::vector<liquidglass::GlassTabItem> tabs;
+  std::vector<glass::GlassTabItem> tabs;
   tabs.reserve(scenes.size());
-  for (std::size_t i = 0; i < scenes.size(); ++i) {
+  for (const auto& tab_scene : scenes) {
     tabs.push_back({
-        scenes[i].tab,
-        TabIcon(i),
+        tab_scene.tab,
+        Image(tab_scene.icon).With(Frame{.width = 18.0F, .height = 18.0F}),
     });
   }
 
   return Theme(std::move(definition), Stack {
-    Canvas([](PaintContext&, Size) {}).With(Atmosphere{selected, intensity}),
+    Canvas([](PaintContext&, Size) {}).With(
+        Atmosphere{selected, filter.show_ribbons ? intensity : 0.0F, filter.light_background}
+    ),
     Column {
       Row {
-        Text("Liquid Glass", TextRole::Title).With(FontSize(20.0F), Foreground(Color::White()), Grow()),
-        Theme(
-            std::move(switch_definition),
-            liquidglass::GlassSwitch("Reduce motion", reduce_motion, [reduce_motion](bool next) {
-              reduce_motion = next;
-            })
-        ),
-      }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center)),
+        Text("Liquid Glass", TextRole::Title).LineLimit(1).With(FontSize(20.0F), Foreground(title_color), Grow()),
+        PreviewToolbar(selection, reduce_motion, filters),
+      }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Center)),
       Spacer().With(Grow()),
       Column {
-        Text(scene.title, TextRole::Title).With(Foreground(Color::White()), FontSize(42.0F)),
-        Text(scene.description).With(Foreground(Color::Rgb(215, 229, 250))),
+        Text(scene.title, TextRole::Title).With(Foreground(title_color), FontSize(42.0F)),
+        Text(scene.description).With(Foreground(body_color)),
         Row {
-          liquidglass::GlassButton(is_saved ? "Saved" : "Save scene")
-              .OnClick([saved, selected] {
-                saved.Update([selected](auto& values) { values[selected] = !values[selected]; });
-              })
-              .With(Frame{.height = 48.0F, .min_width = 116.0F}),
-          ActionsButton(saved, selection, reduce_motion),
-        }.With(Spacing(12.0F)),
+          glass::GlassButton(is_saved ? "Unsave scene" : "Save scene").OnClick([saved, selected] {
+            saved.Update([selected](auto& values) { values[selected] = !values[selected]; });
+          }).With(Frame{.min_width = 116.0F}),
+        },
         Column {
           Text("Ribbon intensity", TextRole::Label).With(
-              Foreground(Color::Rgb(215, 229, 250)),
+              Foreground(body_color),
               Semantics{.hidden = true}
           ),
-          liquidglass::GlassSlider("Ribbon intensity", intensity, [intensity](float next) { intensity = next; }),
+          glass::GlassSlider("Ribbon intensity", intensity, [intensity](float next) { intensity = next; })
+              .With(Enabled(filter.show_ribbons)),
         }.With(CrossAlign(CrossAxisAlignment::Stretch)),
-      }.With(Spacing(13.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+        Row {
+          Theme(
+              std::move(switch_definition),
+              glass::GlassSwitch("Reduce motion", reduce_motion, [reduce_motion](bool next) {
+                reduce_motion = next;
+              }).With(Foreground(body_color))
+          ),
+        },
+      }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
       Spacer().With(Grow()),
-      liquidglass::GlassTabBar(std::move(tabs), selected, [selection](std::size_t next) { selection = next; }),
+      glass::GlassTabBar(std::move(tabs), selected, [selection](std::size_t next) { selection = next; }),
     }.With(Padding(22.0F), SafeAreaPadding{}, CrossAlign(CrossAxisAlignment::Stretch)),
   }.With(Background(Color::Rgb(8, 13, 28)), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch)));
 }

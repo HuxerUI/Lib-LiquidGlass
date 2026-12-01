@@ -107,4 +107,50 @@ BackdropFilter MakeFilter(Options options) {
   );
 }
 
+GlassStyle GlassStyle::Default() {
+  return {};
+}
+
+GlassStyle GlassStyle::Light() {
+  return {
+      .tint = Color::Rgb(245, 249, 255, 0.76F),
+      .solid_fill = Color::Rgb(245, 249, 255),
+      .foreground = Color::Rgb(23, 34, 56),
+      .border = Color::Rgb(39, 62, 104, 0.28F),
+      .focus = Color::Rgb(22, 65, 155),
+      .hover = Color::Rgb(31, 64, 120, 0.12F),
+      .tab_bar_fill = Color::Rgb(14, 20, 36, 0.84F),
+  };
+}
+
+GlassStyle GlassStyle::HighContrast() {
+  return {
+      .backdrop = GlassBackdropMode::Solid,
+      .tint = Color::Black(),
+      .solid_fill = Color::Black(),
+      .border = Color::White(),
+      .focus = Color::Rgb(255, 223, 99),
+      .hover = Color::Rgb(255, 255, 255, 0.23F),
+      .tab_bar_fill = Color::Black(),
+  };
+}
+
+void GlassSurface::Configure(ModifierContext& context) const {
+  const auto& style = context.GetEnvironment<GlassStyle>();
+  auto fill = use_theme_tint ? style.tint : tint;
+  switch (style.backdrop) {
+  case GlassBackdropMode::Refraction:
+    context.Apply(Backdrop(MakeFilter(optics)));
+    break;
+  case GlassBackdropMode::Blur:
+    if (optics.blur_sigma != 0.0F) context.Apply(Backdrop(BackdropFilter::GaussianBlur(optics.blur_sigma)));
+    break;
+  case GlassBackdropMode::Solid:
+    if (use_theme_tint) fill = style.solid_fill;
+    fill.alpha = 1.0F;
+    break;
+  }
+  context.Apply(Background(fill), Border{.color = style.border});
+}
+
 } // namespace huxerui::liquidglass
