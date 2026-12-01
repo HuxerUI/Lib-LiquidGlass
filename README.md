@@ -1,0 +1,102 @@
+# Lib-LiquidGlass
+
+Lib-LiquidGlass brings real-time liquid glass materials and interactive controls to HuxerUI. Its glass surfaces refract the content behind them, combining blur, chromatic dispersion, and a directional rim highlight. Use the built-in controls or apply the material and press feedback to your own views.
+
+## Integration
+
+After declaring your application target, add `HuxerUI::LiquidGlass` with one of the following CMake calls. Replace `your_app` with your target name. Use either `TAG` or `COMMIT` for the Git dependency.
+
+**Pin to a release tag.** Replace `<release-tag>` with a Git tag from this repository.
+
+```cmake
+huxerui_use_library(your_app
+        TARGET HuxerUI::LiquidGlass
+        URL "https://github.com/HuxerUI/Lib-LiquidGlass.git"
+        TAG "<release-tag>"
+)
+```
+
+**Pin to an exact commit.** Replace `<full-commit-sha>` with the full 40-character commit SHA.
+
+```cmake
+huxerui_use_library(your_app
+        TARGET HuxerUI::LiquidGlass
+        URL "https://github.com/HuxerUI/Lib-LiquidGlass.git"
+        COMMIT "<full-commit-sha>"
+)
+```
+
+Include `<huxerui/liquidglass.h>` from C++20 sources, or use `import LiquidGlass;` in an mcpp project that has added the library as a dependency. The API is in `huxerui::liquidglass`.
+
+## Quick start
+
+Use `GlassButton` for actions and keep switch, slider, and tab values in application state. Each control requests a change through its callback. Pass the accepted value back on recomposition.
+
+```cpp
+#include <huxerui/huxerui.h>
+#include <huxerui/liquidglass.h>
+
+using namespace huxerui;
+namespace glass = huxerui::liquidglass;
+
+[[huxerui::composable]]
+View VolumeControls() {
+  auto muted = UseState(false);
+  auto volume = UseState(0.5F);
+
+  return Column {
+    Text("Volume", TextRole::Label).With(Semantics{.hidden = true}),
+    glass::GlassSlider("Volume", volume, [volume](float next) { volume = next; }).With(Enabled(!muted)),
+    glass::GlassSwitch("Mute", muted, [muted](bool next) { muted = next; }),
+    glass::GlassButton("Reset volume").OnClick([volume] { volume = 0.5F; }),
+  }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+```
+
+- Use `GlassTabBar` for controlled selection with a draggable glass indicator.
+- Bind `UseGlassMenuAnchor()` to a trigger and call `ShowGlassMenu()` to animate a menu from that trigger.
+
+## Custom glass effects
+
+Use `GlassSurface` for the material and `GlassPress` for the press highlight and spring scale. `GlassPress` replaces the control's indication. The control still handles activation through `OnClick()`.
+
+```cpp
+View DetailsButton(State<bool> show_details) {
+  return Button("Show details")
+      .OnClick([show_details] { show_details = true; })
+      .With(glass::GlassSurface{}, glass::GlassPress{}, CornerRadius(16.0F));
+}
+```
+
+Use `MakeFilter()` when you need to draw the effect in a specific region. Place the Canvas above the content you want to sample. Pass the destination rectangle and corner radii to `DrawBackdrop()`.
+
+```cpp
+View GlassLens() {
+  static const auto filter = glass::MakeFilter({.blur_sigma = 5.0F, .refraction = 10.0F});
+  return Canvas([](PaintContext& paint, Size size) {
+    paint.DrawBackdrop({0.0F, 0.0F, size.width, size.height}, filter, CornerRadii{16.0F});
+  }).With(Frame{.width = 240.0F, .height = 120.0F});
+}
+```
+
+To use a View's bounds as the destination, apply `Backdrop(glass::MakeFilter())` with `View::With()`. Set `CornerRadius` to round the filtered area.
+
+See the [public header](include/huxerui/liquidglass.h) for optical options, input behavior, and callback contracts.
+
+## Platform support
+
+The material and controls use HuxerUI rendering and input on Android, iOS, macOS, Windows, Linux, and Web. Refraction requires a shader-capable renderer and a readable backdrop. Filters sample content already drawn in the same rendering slice. A separate `PlatformView` can form a sampling boundary. When the shader cannot run, HuxerUI can fall back to Gaussian blur or preserve the original backdrop. Glass tint and borders are drawn independently of refraction.
+
+## Run the preview
+
+From the library root, run the preview. Replace `macos` with your target platform.
+
+```sh
+huxerui run macos
+```
+
+The [preview](examples/preview/src/app.cpp) demonstrates the glass controls, a draggable tab indicator, an animated anchored menu, and a reduced-motion toggle.
+
+## License
+
+[MIT](LICENSE)

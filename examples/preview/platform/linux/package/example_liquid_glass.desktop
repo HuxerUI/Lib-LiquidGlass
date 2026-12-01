@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=LiquidGlass Preview
+Exec=example_liquid_glass
+Icon=example_liquid_glass
+Categories=Utility;
+Terminal=false
