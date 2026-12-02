@@ -35,6 +35,7 @@ export namespace huxerui::liquidglass {
     using huxerui::liquidglass::GlassTabBar;
     using huxerui::liquidglass::GlassTabItem;
     using huxerui::liquidglass::GlassTextField;
+    using huxerui::liquidglass::GlassTextFieldOptions;
     using huxerui::liquidglass::GlassToolbar;
     using huxerui::liquidglass::MakeFilter;
     using huxerui::liquidglass::Options;

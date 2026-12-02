@@ -156,6 +156,7 @@ GlassStyle GlassStyle::Light() {
       .hover = Color::Rgb(31, 64, 120, 0.12F),
       .tab_bar_fill = Color::Rgb(14, 20, 36, 0.84F),
       .selected_fill = Color::Rgb(22, 65, 155, 0.36F),
+      .error = Color::Rgb(162, 29, 48),
   };
 }
 
@@ -169,6 +170,7 @@ GlassStyle GlassStyle::HighContrast() {
       .hover = Color::Rgb(255, 255, 255, 0.23F),
       .tab_bar_fill = Color::Black(),
       .selected_fill = Color::Rgb(64, 102, 136),
+      .error = Color::Rgb(255, 164, 174),
   };
 }
 

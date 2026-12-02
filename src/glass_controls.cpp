@@ -111,6 +111,10 @@ struct TextFieldLens {
   float focus_width;
   TextOffset caret;
   bool reduced_motion;
+  bool invalid;
+  std::string supporting_text;
+  TextStyle supporting_style;
+  float supporting_spacing;
   bool operator==(const TextFieldLens&) const = default;
 
   class Extension;
@@ -122,6 +126,10 @@ public:
 
   void Update(ViewNode& node, const TextFieldLens& lens) {
     const bool moved = lens.caret != lens_.caret;
+    if (lens.supporting_text != lens_.supporting_text || lens.supporting_style != lens_.supporting_style ||
+        lens.supporting_spacing != lens_.supporting_spacing) {
+      supporting_width_ = -1.0F;
+    }
     lens_ = lens;
     if (!CanRipple()) wave_.Set(1.0F);
     else if (moved && node.IsFocused() && !wave_.IsRunning()) Ripple();
@@ -149,13 +157,38 @@ public:
     return {.needs_frame = motion.needs_frame};
   }
 
+  PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer& measurer) override {
+    Rect editor = node.Bounds();
+    if (!lens_.supporting_text.empty()) {
+      const float width = std::max(1.0F, node.ContentBounds().width);
+      if (width != supporting_width_) {
+        const auto metrics = measurer.MeasureText(lens_.supporting_text, lens_.supporting_style, width,
+                                                  TextLayoutOptions{.wrap = TextWrap::Word});
+        supporting_height_ = metrics.size.height + std::max(0.0F, lens_.supporting_spacing);
+        supporting_width_ = width;
+      }
+      // Keep the glass rim on the editor when TextField adds a supporting line.
+      editor.height = std::max(std::min(control_height, editor.height), editor.height - supporting_height_);
+    }
+    if (editor == editor_) return PaintInvalidation::None;
+    editor_ = editor;
+    return PaintInvalidation::Content;
+  }
+
   void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
-    const Rect box = node.Bounds();
+    const Rect box = editor_;
     if (box.IsEmpty()) return;
     const auto& style = lens_.style;
     const auto& radii = lens_.radii;
+    const float opacity = node.IsEnabled() ? 1.0F : 0.48F;
+    const auto error_tint = [&](Color color, float strength) {
+      const auto& error = style.error;
+      const float amount = lens_.invalid ? strength * error.alpha * opacity : 0.0F;
+      return Color{std::lerp(color.red, error.red, amount), std::lerp(color.green, error.green, amount),
+                   std::lerp(color.blue, error.blue, amount), color.alpha};
+    };
     if (style.backdrop == GlassBackdropMode::Solid) {
-      auto fill = style.solid_fill;
+      auto fill = error_tint(style.solid_fill, 0.09F);
       fill.alpha = 1.0F;
       paint.DrawRect(box, fill, radii);
     } else {
@@ -166,10 +199,9 @@ public:
       tint.alpha *= 0.60F;
       auto edge_tint = tint;
       edge_tint.alpha *= 0.42F;
-      const float opacity = node.IsEnabled() ? 1.0F : 0.48F;
       paint.DrawRect(box, LinearGradient{
           .start = {0.5F, 0.0F}, .end = {0.5F, 1.0F},
-          .stops = {{0.0F, edge_tint}, {0.22F, tint}, {0.78F, tint}, {1.0F, edge_tint}},
+          .stops = {{0.0F, edge_tint}, {0.22F, tint}, {0.78F, error_tint(tint, 0.30F)}, {1.0F, edge_tint}},
       }, radii);
       const float progress = wave_.Value();
       if (progress > 0.0F && progress < 1.0F) {
@@ -178,7 +210,7 @@ public:
         const float lift = std::min(6.0F, box.height * 0.15F) * std::min(1.0F, progress * 10.0F) * (1.0F - progress);
         const float span = std::min(34.0F, box.width * 0.20F);
         const float y = box.y + box.height - 2.0F;
-        auto reflection = style.focus;
+        auto reflection = lens_.invalid ? style.error : style.focus;
         reflection.alpha *= 0.46F * opacity * (1.0F - progress);
         paint.PushClip(box, radii);
         for (float direction : {-1.0F, 1.0F}) {
@@ -206,6 +238,9 @@ private:
 
   TextFieldLens lens_;
   MotionController wave_{1.0F};
+  Rect editor_;
+  float supporting_width_ = -1.0F;
+  float supporting_height_ = 0.0F;
   float origin_ = 0.08F;
   bool focused_ = false;
   bool show_focus_ring_ = false;
@@ -1044,13 +1079,16 @@ View GlassButton(StringVariant label) {
 }
 
 [[huxerui::composable]]
-View GlassTextField(StringVariant label, TextEditingValue value, std::function<void(const TextEditingValue&)> on_changed) {
+View GlassTextField(StringVariant label, TextEditingValue value,
+                    std::function<void(const TextEditingValue&)> on_changed, GlassTextFieldOptions options) {
   if (!on_changed) throw std::invalid_argument("HuxerUI LiquidGlass text field requires a change handler");
   const auto& style = UseEnvironment<GlassStyle>();
   auto field = UseEnvironment<TextFieldStyle>();
   const auto& tokens = UseTheme();
-  const TextFieldLens lens{style, CornerRadii{tokens.shapes.full}, field.focused_border_width,
-                           value.selection.active, tokens.motion.reduced_motion};
+  const CornerRadii radii{tokens.shapes.full};
+  const float focus_width = field.focused_border_width;
+  const bool invalid = options.validation.IsInvalid();
+  const bool has_supporting_text = invalid || options.validation.status == ValidationStatus::Pending;
   auto rim = style.border;
   if (style.backdrop != GlassBackdropMode::Solid) rim.alpha *= 0.60F;
   field.show_label = false;
@@ -1062,7 +1100,7 @@ View GlassTextField(StringVariant label, TextEditingValue value, std::function<v
       .hovered_border = style.border,
       .focused_border = rim,
       .disabled_border = style.border,
-      .corner_radii = lens.radii,
+      .corner_radii = radii,
       .minimum_height = control_height,
   };
   field.outlined.disabled_border.alpha *= 0.48F;
@@ -1074,17 +1112,29 @@ View GlassTextField(StringVariant label, TextEditingValue value, std::function<v
   field.disabled_text = style.foreground;
   field.disabled_text.alpha *= 0.48F;
   field.disabled_placeholder = field.disabled_text;
+  field.disabled_supporting_text = field.disabled_text;
   field.caret = style.focus;
+  field.error_caret = style.error;
   field.composition = style.foreground;
   field.selection = style.focus;
   field.selection.alpha *= 0.30F;
+  field.validation_error = rim;
+  field.validation_border_width = field.border_width;
+  field.focused_validation_border_width = field.border_width;
+  field.validation_text_style.foreground = style.error;
+  const TextFieldLens lens{
+      style, radii, focus_width, value.selection.active, tokens.motion.reduced_motion, invalid,
+      has_supporting_text ? UseString(options.validation.message) : std::string{},
+      field.validation_text_style, field.validation_spacing,
+  };
   ThemeDefinition theme;
   theme.Set(std::move(field));
-  return Theme(std::move(theme), TextField(std::move(value))
+  auto editor = TextField(std::move(value))
       .Label(label).Placeholder(std::move(label))
       .Variant(TextFieldVariant::Outlined).LineLimits(TextFieldLineLimits::SingleLine())
-      .OnChanged(std::move(on_changed))
-      .With(CornerRadius(lens.radii), lens));
+      .Validation(std::move(options.validation)).OnChanged(std::move(on_changed));
+  if (options.on_submitted) editor = std::move(editor).OnSubmitted(std::move(options.on_submitted));
+  return Theme(std::move(theme), std::move(editor).With(CornerRadius(radii), lens));
 }
 
 View GlassIconButton(ImageVariant icon, StringVariant semantic_label) {

@@ -60,10 +60,15 @@ View VolumeControls() {
 
 Use `GlassTextField` for single-line input. Keep the complete editing value in application state so cursor moves,
 selections, and input method composition survive recomposition.
+Use `GlassTextFieldOptions` to pass the validation result and handle keyboard submission.
 
 ```cpp
 auto note = UseState(TextEditingValue{});
-return glass::GlassTextField("Scene note", note, [note](const TextEditingValue& next) { note = next; });
+auto validation = UseState(ValidationResult{});
+return glass::GlassTextField("Scene note", note, [note](const TextEditingValue& next) { note = next; }, {
+    .validation = validation,
+    .on_submitted = [note, validation] { validation = Required("Enter a scene note.")(note->text); },
+});
 ```
 
 ## Toolbars and popovers
@@ -100,6 +105,7 @@ Set `GlassStyle` with `ThemeDefinition::Set()` to style actions, toolbars, and p
 Gaussian blur, and `GlassBackdropMode::Solid` draws an opaque fill without sampling the backdrop. Switch and slider
 thumbs and the tab selection indicator follow the same mode. Reduced motion is controlled separately by the HuxerUI theme.
 Set `GlassStyle::selected_fill` to tint checked boxes and selected segments. Set `GlassStyle::focus` to change their keyboard focus outline.
+Set `GlassStyle::error` for the text field's invalid tint, caret, and message.
 
 ## Custom glass effects
 

@@ -222,10 +222,18 @@ View Preview() {
   auto selection = UseState<std::size_t>(0);
   auto saved = UseState(std::array<bool, scenes.size()>{});
   auto notes = UseState(std::array<TextEditingValue, scenes.size()>{});
+  auto note_validation = UseState(std::array<ValidationResult, scenes.size()>{});
   auto filters = UseState(PreviewFilters{});
   const std::size_t selected = selection;
   const auto& scene = scenes[selected];
   const bool is_saved = saved->at(selected);
+  const auto submit_note = [notes, note_validation, saved, selected] {
+    const auto result = Required("Enter a scene note.")(notes->at(selected).text);
+    note_validation.Update([&](auto& values) { values[selected] = result; });
+    if (result.status == ValidationStatus::Valid) {
+      saved.Update([selected](auto& values) { values[selected] = true; });
+    }
+  };
   const PreviewFilters filter = filters;
   const auto title_color = filter.light_background ? Color::Rgb(20, 31, 54) : Color::White();
   const auto body_color = filter.light_background ? Color::Rgb(47, 62, 92) : Color::Rgb(215, 229, 250);
@@ -267,18 +275,27 @@ View Preview() {
         Text("Liquid Glass", TextRole::Title).LineLimit(1).With(FontSize(20.0F), Foreground(title_color), Grow()),
         PreviewToolbar(selection, reduce_motion, filters),
       }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Center)),
-      Spacer().With(Grow()),
-      Column {
+      ScrollView(Column {
         Text(scene.title, TextRole::Title).With(Foreground(title_color), FontSize(42.0F)),
         Text(scene.description).With(Foreground(body_color)),
         Row {
-          glass::GlassTextField("Scene note", notes->at(selected), [notes, selected](const TextEditingValue& next) {
-            notes.Update([&](auto& values) { values[selected] = next; });
-          }).Key(scene.tab).With(Grow()),
-          glass::GlassButton(is_saved ? "Unsave scene" : "Save scene").OnClick([saved, selected] {
-            saved.Update([selected](auto& values) { values[selected] = !values[selected]; });
-          }).With(Frame{.min_width = 116.0F}),
-        }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center)),
+          glass::GlassTextField(
+              "Scene note", notes->at(selected), [notes, note_validation, selected](const TextEditingValue& next) {
+                const bool text_changed = next.text != notes->at(selected).text;
+                notes.Update([&](auto& values) { values[selected] = next; });
+                if (text_changed && note_validation->at(selected).IsInvalid()) {
+                  note_validation.Update([selected](auto& values) { values[selected] = ValidationResult::None(); });
+                }
+              },
+              {.validation = note_validation->at(selected), .on_submitted = submit_note}
+          ).Key(scene.tab).With(Grow()),
+          glass::GlassButton(is_saved ? "Unsave scene" : "Save scene")
+              .OnClick([saved, selected, is_saved, submit_note] {
+                if (is_saved) saved.Update([selected](auto& values) { values[selected] = false; });
+                else submit_note();
+              })
+              .With(Frame{.min_width = 116.0F}),
+        }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Start)),
         Row {
           Column {
             Text("Ribbon intensity", TextRole::Label).With(
@@ -299,8 +316,8 @@ View Preview() {
               }).With(Foreground(body_color))
           ),
         },
-      }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Stretch)),
-      Spacer().With(Grow()),
+      }.With(Spacing(10.0F), MainAlign(MainAxisAlignment::Center), CrossAlign(CrossAxisAlignment::Stretch)))
+          .FillViewport().With(Grow()),
       glass::GlassTabBar(std::move(tabs), selected, [selection](std::size_t next) { selection = next; }),
     }.With(Padding(22.0F), SafeAreaPadding{}, CrossAlign(CrossAxisAlignment::Stretch)),
   }.With(Background(Color::Rgb(8, 13, 28)), Align(HorizontalAlignment::Stretch, VerticalAlignment::Stretch)));

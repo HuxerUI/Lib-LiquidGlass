@@ -21,6 +21,7 @@
 #include <huxerui/modifier.h>
 #include <huxerui/paint.h>
 #include <huxerui/presentation.h>
+#include <huxerui/validation.h>
 #include <huxerui/view.h>
 
 namespace huxerui::liquidglass {
@@ -85,6 +86,8 @@ struct GlassStyle {
   Color tab_bar_fill = Color::Rgb(14, 20, 36, 0.25F);
   /// Fill applied to the checked box and the selected segment, including opacity.
   Color selected_fill = Color::Rgb(177, 225, 255, 0.36F);
+  /// Accent color for the glass tint, caret, and message when a glass text field is invalid.
+  Color error = Color::Rgb(255, 170, 176);
 
   /// @brief Returns the dark style used when no GlassStyle is supplied by the active theme.
   /// @return A dark style with refraction enabled.
@@ -158,6 +161,14 @@ struct GlassPress {
 /// @return A button View ready to compose.
 View GlassButton(StringVariant label);
 
+/// @brief Optional validation and submission behavior for GlassTextField().
+struct GlassTextFieldOptions {
+  /// Current application-owned validation status and supporting message.
+  ValidationResult validation;
+  /// Handler invoked when the focused editor receives the keyboard's submission action.
+  std::function<void()> on_submitted;
+};
+
 /// @brief Presents a single-line glass editor with a label shown as its placeholder.
 ///
 /// In refraction mode, focus and caret movement send a short wave along the rim. Reduced motion keeps the rim still.
@@ -166,9 +177,11 @@ View GlassButton(StringVariant label);
 /// @param label Accessible name and placeholder for the empty field.
 /// @param value Current text, selection, and composition.
 /// @param on_changed Handler that receives the proposed complete editing value.
+/// @param options Application-owned validation status and optional submission handler.
 /// @return A text field View with standard HuxerUI editing behavior.
 /// @throws std::invalid_argument If on_changed is empty.
-View GlassTextField(StringVariant label, TextEditingValue value, std::function<void(const TextEditingValue&)> on_changed);
+View GlassTextField(StringVariant label, TextEditingValue value,
+                    std::function<void(const TextEditingValue&)> on_changed, GlassTextFieldOptions options = {});
 
 /// @brief Presents an image-only action with standard HuxerUI activation and glass feedback.
 ///
