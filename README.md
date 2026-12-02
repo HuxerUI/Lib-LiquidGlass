@@ -55,6 +55,7 @@ View VolumeControls() {
 
 - Use `GlassCheckbox(label, checked, on_changed)` for independently selectable options such as preview filters.
 - Use `GlassSegmentedButton(labels, selected, on_changed)` for mutually exclusive settings such as a filter mode.
+- Use `GlassSelect(label, options, selected, on_changed)` for a single choice from an anchored glass dropdown.
 - Use `GlassTabBar` for navigation with a draggable glass indicator.
 
 Use `GlassTextField` for single-line input. Keep the complete editing value in application state so cursor moves,
@@ -143,6 +144,7 @@ huxerui run macos
 ```
 
 The [preview](examples/preview/src/app.cpp) includes a shared toolbar, an animated menu, and a custom filters popover.
+The scene selector and tabs control the same selection.
 Use Filters to switch the light background, backdrop mode, or ribbon visibility. The slider, draggable tabs, and
 independent reduced-motion switch are available on the main screen.
 

@@ -246,9 +246,12 @@ View Preview() {
       .navigation_bar_content = filter.light_background ? SystemBarContentBrightness::Dark : SystemBarContentBrightness::Light,
   });
 
+  std::vector<StringVariant> options;
   std::vector<glass::GlassTabItem> tabs;
+  options.reserve(scenes.size());
   tabs.reserve(scenes.size());
   for (const auto& tab_scene : scenes) {
+    options.emplace_back(tab_scene.tab);
     tabs.push_back({
         tab_scene.tab,
         Image(tab_scene.icon).With(Frame{.width = 18.0F, .height = 18.0F}),
@@ -276,14 +279,18 @@ View Preview() {
             saved.Update([selected](auto& values) { values[selected] = !values[selected]; });
           }).With(Frame{.min_width = 116.0F}),
         }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center)),
-        Column {
-          Text("Ribbon intensity", TextRole::Label).With(
-              Foreground(body_color),
-              Semantics{.hidden = true}
-          ),
-          glass::GlassSlider("Ribbon intensity", intensity, [intensity](float next) { intensity = next; })
-              .With(Enabled(filter.show_ribbons)),
-        }.With(CrossAlign(CrossAxisAlignment::Stretch)),
+        Row {
+          Column {
+            Text("Ribbon intensity", TextRole::Label).With(
+                Foreground(body_color),
+                Semantics{.hidden = true}
+            ),
+            glass::GlassSlider("Ribbon intensity", intensity, [intensity](float next) { intensity = next; })
+                .With(Enabled(filter.show_ribbons)),
+          }.With(Grow(), CrossAlign(CrossAxisAlignment::Stretch)),
+          glass::GlassSelect("Scene", std::move(options), selected, [selection](std::size_t next) { selection = next; })
+              .With(Frame{.width = 108.0F}),
+        }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center)),
         Row {
           Theme(
               std::move(switch_definition),

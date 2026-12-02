@@ -10,6 +10,7 @@
 #include <huxerui/environment.h>
 #include <huxerui/indication.h>
 #include <huxerui/layout.h>
+#include <huxerui/scroll.h>
 #include <huxerui/semantics.h>
 #include <huxerui/state.h>
 #include <huxerui/task.h>
@@ -556,6 +557,236 @@ LayerId ShowPopover(
   return popup.Show(target, std::move(factory), std::move(options));
 }
 
+constexpr float choice_height = 38.0F;
+constexpr float choice_spacing = 2.0F;
+
+View SelectGlyph(Color color, bool checked) {
+  return Canvas([color, checked](PaintContext& paint, Size) {
+    Path path;
+    if (checked) path.MoveTo({3.0F, 8.0F}).LineTo({6.5F, 11.5F}).LineTo({13.0F, 4.5F});
+    else path.MoveTo({3.0F, 6.0F}).LineTo({8.0F, 11.0F}).LineTo({13.0F, 6.0F});
+    paint.StrokePath(path, color, StrokeStyle{.width = 1.5F, .cap = StrokeCap::Round, .join = StrokeJoin::Round});
+  }).With(Frame{.width = 16.0F, .height = 16.0F}, Semantics{.hidden = true});
+}
+
+bool FocusChoice(const ViewHandle& target, const ScrollController& scroll, std::size_t index, bool show_ring) {
+  const auto metrics = scroll.Metrics();
+  const float top = static_cast<float>(index) * (choice_height + choice_spacing);
+  if (top < metrics.offset) scroll.ScrollTo(top);
+  else if (top + choice_height > metrics.offset + metrics.viewport_extent) {
+    scroll.ScrollTo(top + choice_height - metrics.viewport_extent);
+  }
+  return target.RequestFocus(show_ring);
+}
+
+struct InitialChoiceFocus {
+  ViewHandle target;
+  ScrollController scroll;
+  std::size_t index;
+
+  class Extension;
+  bool operator==(const InitialChoiceFocus&) const = default;
+};
+
+class InitialChoiceFocus::Extension final : public NodeExtension {
+public:
+  Extension(ViewNode&, const InitialChoiceFocus& focus) : focus_(focus) {}
+  void Update(ViewNode&, const InitialChoiceFocus& focus) { focus_ = focus; }
+
+  FrameResult OnFrame(ViewNode&, const FrameInfo&) override {
+    if (pending_ && focus_.scroll.IsConnected()) {
+      pending_ = !FocusChoice(focus_.target, focus_.scroll, focus_.index, false);
+    }
+    return {.needs_frame = pending_};
+  }
+
+private:
+  InitialChoiceFocus focus_;
+  bool pending_ = true;
+};
+
+[[huxerui::composable]]
+View SelectChoices(const std::vector<StringVariant>& options, std::size_t selected, float width,
+                   const std::function<void(std::size_t)>& choose) {
+  const auto& style = UseEnvironment<GlassStyle>();
+  const auto scroll = UseScrollController();
+  auto targets = std::make_shared<std::vector<ViewHandle>>();
+  targets->reserve(options.size());
+  for (std::size_t index = 0; index < options.size(); ++index) targets->push_back(UseViewHandle());
+
+  auto fill = style.selected_fill;
+  if (style.backdrop != GlassBackdropMode::Solid) fill.alpha *= 0.72F;
+  std::vector<View> rows;
+  rows.reserve(options.size());
+  for (std::size_t index = 0; index < options.size(); ++index) {
+    const bool active = index == selected;
+    rows.emplace_back(Row {
+      Text(options[index]).LineLimit(1).With(Grow(), Foreground(style.foreground)),
+      SelectGlyph(active ? style.focus : Color::Transparent(), true),
+    }.OnClick([choose, index] { choose(index); })
+        .On<ViewEvents::KeyDown>([targets, scroll, index](const KeyEvent& key) {
+          const auto last = targets->size() - 1;
+          std::size_t next;
+          switch (key.key) {
+          case Key::ArrowUp: next = index == 0 ? 0 : index - 1; break;
+          case Key::ArrowDown: next = std::min(index + 1, last); break;
+          case Key::Home: next = 0; break;
+          case Key::End: next = last; break;
+          default: return false;
+          }
+          return FocusChoice((*targets)[next], scroll, next, true);
+        })
+        .With((*targets)[index], Focusable{}, Frame{.height = choice_height}, Padding(EdgeInsets::Symmetric(11.0F, 0.0F)),
+              Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center), CornerRadius(15.0F),
+              Background(active ? fill : Color::Transparent()),
+              Indication{
+                  .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 1.5F}},
+                  .hover = IndicationLayer{.fill = style.hover},
+              },
+              Semantics{.role = SemanticRole::ListItem, .label = options[index], .selected = active,
+                        .descendants = SemanticDescendantPolicy::Exclude}));
+  }
+  return ScrollView(Column(std::move(rows)).With(
+      Spacing(choice_spacing), CrossAlign(CrossAxisAlignment::Stretch)
+  )).ScrollAxis(Axis::Vertical).Controller(scroll).With(
+      Frame{.width = width, .max_height = 246.0F}, Padding(6.0F),
+      InitialChoiceFocus{(*targets)[selected], scroll, selected},
+      Semantics{.role = SemanticRole::List, .collection = SemanticCollection{.item_count = options.size()}}
+  );
+}
+
+struct SelectSession : std::enable_shared_from_this<SelectSession> {
+  SelectSession(PopupHandle popup, ViewHandle target, std::shared_ptr<const Rect> anchor, State<bool> expanded)
+      : popup(std::move(popup)), target(std::move(target)), anchor(std::move(anchor)), expanded(std::move(expanded)) {}
+
+  PopupFactory Factory() {
+    return MakeGlassPopover({
+        .build = [weak = weak_from_this(), choices = options, index = selected,
+                  panel_width = std::max(width, 148.0F)](GlassPopoverContext) {
+          return SelectChoices(choices, index, panel_width, [weak](std::size_t choice) {
+            if (const auto session = weak.lock()) session->Close(choice);
+          });
+        },
+        .text_only = true,
+    }, dismissal, anchor);
+  }
+
+  void Open() {
+    if (layer || !enabled) return;
+    dismissal = std::make_shared<State<PopoverDismissal>>(PopoverDismissal{});
+    layer = popup.Show(target, Factory(), {
+        .placement = {.alignment = AnchorAlignment::End},
+        .gap = 5.0F,
+        .trap_focus = true,
+        .on_dismiss_request = [weak = weak_from_this()] {
+          if (const auto session = weak.lock()) session->Close();
+        },
+    });
+    expanded = true;
+  }
+
+  void Close(std::optional<std::size_t> choice = {}) {
+    if (!layer) return;
+    RequestPopoverDismissal(*dismissal, [weak = weak_from_this(), choice] {
+      if (const auto session = weak.lock()) {
+        session->Reset();
+        if (choice && *choice < session->options.size() && *choice != session->selected) session->on_changed(*choice);
+      }
+    });
+  }
+
+  void Reset() {
+    layer.reset();
+    dismissal.reset();
+    expanded = false;
+  }
+
+  PopupHandle popup;
+  ViewHandle target;
+  std::shared_ptr<const Rect> anchor;
+  State<bool> expanded;
+  std::optional<LayerId> layer;
+  DismissalState dismissal;
+  std::vector<StringVariant> options;
+  std::function<void(std::size_t)> on_changed;
+  GlassStyle style;
+  std::size_t selected = 0;
+  float width = 0.0F;
+  bool enabled = true;
+  bool dirty = false;
+};
+
+struct SelectTrigger {
+  std::shared_ptr<SelectSession> session;
+  PopupHandle popup;
+  TaskScope tasks;
+  std::vector<StringVariant> options;
+  std::function<void(std::size_t)> on_changed;
+  std::size_t selected;
+  GlassStyle style;
+
+  class Extension final : public NodeExtension {
+  public:
+    Extension(ViewNode& node, const SelectTrigger& trigger) : session_(trigger.session), tasks_(trigger.tasks) {
+      Update(node, trigger);
+    }
+
+    ~Extension() override {
+      if (session_->layer) session_->popup.Dismiss(*session_->layer);
+    }
+
+    void Update(ViewNode& node, const SelectTrigger& trigger) {
+      session_->enabled = node.IsEnabled();
+      session_->popup = trigger.popup;
+      session_->dirty |= session_->options != trigger.options || session_->selected != trigger.selected ||
+                         session_->style != trigger.style;
+      session_->options = trigger.options;
+      session_->selected = trigger.selected;
+      session_->on_changed = trigger.on_changed;
+      session_->style = trigger.style;
+    }
+
+    FrameResult OnFrame(ViewNode& node, const FrameInfo&) override {
+      session_->enabled = node.IsEnabled();
+      const float width = node.Bounds().width;
+      if ((std::exchange(session_->dirty, false) || session_->width != width || !session_->enabled) && session_->layer) {
+        tasks_.Post([weak = std::weak_ptr(session_), layer = *session_->layer] {
+          const auto session = weak.lock();
+          if (!session || session->layer != layer) return;
+          if (!session->enabled) {
+            session->popup.Dismiss(layer);
+            session->Reset();
+          } else {
+            const auto& request = *session->dismissal;
+            if (!request->requested && !session->popup.Update(layer, session->Factory())) session->Reset();
+          }
+        });
+      }
+      session_->width = width;
+      return {};
+    }
+
+    void BuildSemantics(SemanticBuilder& builder) const override {
+      builder.SetOwner(Semantics{.role = SemanticRole::ComboBox, .read_only = true});
+      builder.AddAction(0, session_->layer ? SemanticActionKind::Collapse : SemanticActionKind::Expand);
+    }
+
+    bool OnSemanticAction(std::uint64_t local_id, const SemanticAction& action) override {
+      if (local_id != 0 || !session_->enabled) return false;
+      if (action.kind == SemanticActionKind::Expand) session_->Open();
+      else if (action.kind == SemanticActionKind::Collapse && session_->layer) session_->Close();
+      else return false;
+      return true;
+    }
+
+  private:
+    std::shared_ptr<SelectSession> session_;
+    TaskScope tasks_;
+  };
+
+  bool operator==(const SelectTrigger&) const { return false; }
+};
+
 } // namespace
 
 GlassPopoverContext::GlassPopoverContext(LayerId id, std::function<void(std::function<void()>)> dismiss)
@@ -617,6 +848,38 @@ LayerId ShowGlassMenu(
     const PopupHandle& popup, const GlassPopoverAnchor& anchor, std::vector<GlassMenuItem> items, PopupOptions options
 ) {
   return ShowPopover(popup, anchor.target_, MakeGlassMenuContent(std::move(items)), std::move(options), anchor.bounds_);
+}
+
+[[huxerui::composable]]
+View GlassSelect(StringVariant label, std::vector<StringVariant> options, std::size_t selected,
+                 std::function<void(std::size_t)> on_changed) {
+  if (selected >= options.size() || !on_changed) {
+    throw std::invalid_argument("HuxerUI LiquidGlass select requires options, a valid selection, and a change handler");
+  }
+  const auto& style = UseEnvironment<GlassStyle>();
+  const auto popup = UsePopup();
+  const auto anchor = UseGlassPopoverAnchor();
+  const auto expanded = UseState(false);
+  const std::shared_ptr<SelectSession> session =
+      UseState(std::make_shared<SelectSession>(popup, anchor.target_, anchor.bounds_, expanded));
+  const bool is_expanded = expanded;
+  const auto value = options[selected];
+  return Row {
+    Text(value).LineLimit(1).With(Grow(), Foreground(style.foreground)),
+    SelectGlyph(style.foreground, false),
+  }.OnClick([session] { session->Open(); }).On<ViewEvents::KeyDown>([session](const KeyEvent& key) {
+    if (key.modifiers.alt || key.modifiers.control || key.modifiers.meta ||
+        (key.key != Key::ArrowUp && key.key != Key::ArrowDown)) return false;
+    if (!key.repeat) session->Open();
+    return true;
+  }).With(
+      anchor, Focusable{}, Frame{.height = 44.0F, .min_width = 96.0F},
+      Padding(EdgeInsets::Symmetric(13.0F, 0.0F)), Spacing(6.0F), CrossAlign(CrossAxisAlignment::Center),
+      CornerRadius(22.0F), GlassSurface{.use_theme_tint = true}, GlassPress{},
+      SelectTrigger{session, popup, UseTaskScope(), std::move(options), std::move(on_changed), selected, style},
+      Semantics{.label = std::move(label), .value = value, .expanded = is_expanded,
+                .descendants = SemanticDescendantPolicy::Exclude}
+  );
 }
 
 } // namespace huxerui::liquidglass

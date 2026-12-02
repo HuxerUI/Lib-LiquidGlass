@@ -200,6 +200,20 @@ View GlassToolbar(std::vector<View> actions);
 View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selected,
                           std::function<void(std::size_t)> on_changed);
 
+/// @brief Presents a controlled selection field with an anchored glass dropdown.
+///
+/// The trigger and scrollable dropdown follow GlassStyle::backdrop. The current option is marked in the list.
+/// Arrow keys move focus among the choices, and cancel closes the dropdown without changing the value.
+/// Pass the accepted index back on recomposition.
+/// @param label Accessible name of the field.
+/// @param options Nonempty list of option labels in display order.
+/// @param selected Current zero-based index in options.
+/// @param on_changed Handler that receives a requested index.
+/// @return A selection field View.
+/// @throws std::invalid_argument If options is empty, selected is out of range, or on_changed is empty.
+View GlassSelect(StringVariant label, std::vector<StringVariant> options, std::size_t selected,
+                 std::function<void(std::size_t)> on_changed);
+
 /// @brief Presents a labeled, independently controlled two-state checkbox.
 ///
 /// Activating the row requests the opposite of checked. Pass the accepted value back on recomposition.
@@ -378,6 +392,7 @@ private:
   std::shared_ptr<Rect> bounds_;
 
   friend GlassPopoverAnchor UseGlassPopoverAnchor();
+  friend View GlassSelect(StringVariant, std::vector<StringVariant>, std::size_t, std::function<void(std::size_t)>);
   friend LayerId ShowGlassPopover(const PopupHandle&, const GlassPopoverAnchor&, GlassPopoverFactory, PopupOptions);
   friend LayerId ShowGlassMenu(const PopupHandle&, const GlassPopoverAnchor&, std::vector<GlassMenuItem>, PopupOptions);
 };

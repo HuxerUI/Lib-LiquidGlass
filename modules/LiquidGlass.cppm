@@ -26,6 +26,7 @@ export namespace huxerui::liquidglass {
     using huxerui::liquidglass::GlassPopoverFactory;
     using huxerui::liquidglass::GlassPress;
     using huxerui::liquidglass::GlassSegmentedButton;
+    using huxerui::liquidglass::GlassSelect;
     using huxerui::liquidglass::GlassSlider;
     using huxerui::liquidglass::GlassSliderRange;
     using huxerui::liquidglass::GlassStyle;
