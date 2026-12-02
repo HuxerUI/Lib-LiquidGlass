@@ -61,13 +61,13 @@ enum class GlassBackdropMode {
   Solid,
 };
 
-/// @brief Inherited appearance for glass actions, toolbars, tab bars, and popovers.
+/// @brief Inherited appearance for glass surfaces, controls, toolbars, and popovers.
 ///
 /// Install with ThemeDefinition::Set(). The default style is dark. Choose the backdrop mode here and control
 /// reduced motion through the window's theme. A custom GlassSurface can opt into the inherited tint and solid fill.
 /// @see GlassSurface, GlassBackdropMode
 struct GlassStyle {
-  /// Backdrop sampling mode for surfaces and popovers that use this style.
+  /// Sampling mode for glass surfaces, checkboxes, switch and slider thumbs, tab indicators, and popovers.
   GlassBackdropMode backdrop = GlassBackdropMode::Refraction;
   /// Translucent fill applied over the backdrop in refraction and blur modes.
   Color tint = Color::Rgb(18, 22, 36, 0.60F);
@@ -77,12 +77,14 @@ struct GlassStyle {
   Color foreground = Color::White();
   /// Color of the material's outline.
   Color border = Color::Rgb(240, 249, 255, 0.23F);
-  /// Outline color shown while a glass action or menu item has visible focus.
+  /// Outline color for visible keyboard focus on glass actions, menu items, checkboxes, and segmented buttons.
   Color focus = Color::Rgb(177, 225, 255);
   /// Fill shown while a hover-capable pointer targets a glass action or menu item.
   Color hover = Color::Rgb(240, 250, 255, 0.085F);
   /// Rounded fill behind the tabs and selection indicator in GlassTabBar().
   Color tab_bar_fill = Color::Rgb(14, 20, 36, 0.25F);
+  /// Fill applied to the checked box and the selected segment, including opacity.
+  Color selected_fill = Color::Rgb(177, 225, 255, 0.36F);
 
   /// @brief Returns the dark style used when no GlassStyle is supplied by the active theme.
   /// @return A dark style with refraction enabled.
@@ -156,6 +158,18 @@ struct GlassPress {
 /// @return A button View ready to compose.
 View GlassButton(StringVariant label);
 
+/// @brief Presents a single-line glass editor with a label shown as its placeholder.
+///
+/// In refraction mode, focus and caret movement send a short wave along the rim. Reduced motion keeps the rim still.
+/// The label remains the accessible name while the field contains text. Pass the accepted editing value back
+/// on recomposition to preserve the selection and any provisional input method text.
+/// @param label Accessible name and placeholder for the empty field.
+/// @param value Current text, selection, and composition.
+/// @param on_changed Handler that receives the proposed complete editing value.
+/// @return A text field View with standard HuxerUI editing behavior.
+/// @throws std::invalid_argument If on_changed is empty.
+View GlassTextField(StringVariant label, TextEditingValue value, std::function<void(const TextEditingValue&)> on_changed);
+
 /// @brief Presents an image-only action with standard HuxerUI activation and glass feedback.
 ///
 /// Supply an accessible name and bind activation with View::OnClick(). Use a vector image for theme tinting.
@@ -172,6 +186,30 @@ View GlassIconButton(ImageVariant icon, StringVariant semantic_label);
 /// @param actions Child views in layout and keyboard traversal order.
 /// @return A horizontal toolbar View with a shared glass surface.
 View GlassToolbar(std::vector<View> actions);
+
+/// @brief Presents mutually exclusive text choices on a shared glass surface.
+///
+/// Uses SegmentedButton's pointer, keyboard, and accessibility behavior. Pass the accepted index back on
+/// recomposition. A glass lens stretches toward the accepted selection and snaps into place with reduced motion.
+/// The active GlassStyle supplies the backdrop and selection colors.
+/// @param labels Nonempty list of visible, accessible labels in display order.
+/// @param selected Current zero-based index in labels.
+/// @param on_changed Handler that receives a requested index.
+/// @return A segmented button View.
+/// @throws std::invalid_argument If labels is empty, a label is empty, selected is out of range, or on_changed is empty.
+View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selected,
+                          std::function<void(std::size_t)> on_changed);
+
+/// @brief Presents a labeled, independently controlled two-state checkbox.
+///
+/// Activating the row requests the opposite of checked. Pass the accepted value back on recomposition.
+/// The glass box contracts and rebounds as the checkmark appears. Reduced motion snaps to the accepted state.
+/// @param label Visible label and accessible name.
+/// @param checked Current checked value.
+/// @param on_changed Handler that receives the requested value.
+/// @return A checkbox View with standard HuxerUI input and accessibility behavior.
+/// @throws std::invalid_argument If on_changed is empty.
+View GlassCheckbox(StringVariant label, bool checked, std::function<void(bool)> on_changed);
 
 /// @brief Presents a labeled glass switch whose checked value is owned by the caller.
 ///
@@ -228,7 +266,8 @@ struct GlassTabItem {
 ///
 /// The indicator follows a drag and previews the target. Releasing the drag, activating a tab, or navigating with
 /// Left and Right while a tab has focus requests a new index. The indicator settles at the supplied selection.
-/// On shader-capable renderers it refracts nearby labels and icons. Call from the application or another composable.
+/// In refraction mode it can refract nearby labels and icons. Blur and solid indicators draw beneath the tab content.
+/// Call from the application or another composable.
 /// Set GlassStyle::tab_bar_fill in the active theme to customize the rounded background.
 /// @param items Nonempty list of tab content in display order.
 /// @param selected Current authoritative zero-based index.
@@ -340,6 +379,7 @@ private:
 
   friend GlassPopoverAnchor UseGlassPopoverAnchor();
   friend LayerId ShowGlassPopover(const PopupHandle&, const GlassPopoverAnchor&, GlassPopoverFactory, PopupOptions);
+  friend LayerId ShowGlassMenu(const PopupHandle&, const GlassPopoverAnchor&, std::vector<GlassMenuItem>, PopupOptions);
 };
 
 /// @brief Retains an anchor for a glass popover or menu in the active window composition.

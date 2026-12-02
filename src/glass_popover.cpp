@@ -13,6 +13,7 @@
 #include <huxerui/semantics.h>
 #include <huxerui/state.h>
 #include <huxerui/task.h>
+#include <huxerui/theme.h>
 
 namespace huxerui::liquidglass {
 
@@ -24,8 +25,9 @@ struct GlassPopoverAccess {
 
 namespace {
 
-constexpr Options popover_optics{.blur_sigma = 5.5F, .refraction = 11.0F, .edge_width = 12.0F,
-                                 .dispersion = 0.35F, .highlight = 0.51F};
+constexpr float popover_blur_sigma = 5.5F;
+constexpr SpringSpec open_spring{.stiffness = 430.0F, .damping_ratio = 1.0F};
+constexpr SpringSpec close_spring{.stiffness = 940.0F, .damping_ratio = 1.0F};
 
 struct PopoverDismissal {
   bool requested = false;
@@ -40,10 +42,14 @@ void RequestPopoverDismissal(const State<PopoverDismissal>& dismissal, std::func
 
 struct PopoverVisual {
   Rect panel;
-  Point source;
-  Point join;
-  Point outward;
+  Point outward{0, 1};
+  float root = 0.0F;
+  float foot = 0.0F;
+  float clearance = 0.0F;
   float neck = 0.0F;
+  float indentation = 0.0F;
+  float radius = 0.0F;
+  float visibility = 1.0F;
   float content_scale = 0.01F;
 
   bool operator==(const PopoverVisual&) const = default;
@@ -54,66 +60,111 @@ float SmoothProgress(float start, float end, float value) {
   return t * t * (3.0F - 2.0F * t);
 }
 
-BackdropFilter PopoverGlass(const PopoverVisual& visual, Rect capture, Color tint) {
-  static const auto shader = [] {
-    constexpr auto body = R"(
-float panel_edge(MENU_VEC2 p, MENU_VEC2 center, MENU_VEC2 half_size) {
-  float radius = min(20.0, min(half_size.x, half_size.y));
-  MENU_VEC2 corner = abs(p - center) - half_size + MENU_VEC2(radius, radius);
-  return length(max(corner, MENU_VEC2(0.0, 0.0))) + min(max(corner.x, corner.y), 0.0) - radius;
+Path PopoverOutline(const PopoverVisual& visual, Path* panel_rim) {
+  const Rect panel = visual.panel;
+  const Point axis = visual.outward;
+  const Point tangent{axis.y, -axis.x};
+  const float half = 0.5F * (axis.y != 0 ? panel.width : panel.height);
+  const float length = axis.y != 0 ? panel.height : panel.width;
+  const auto point = [&](float across, float along) -> Point {
+    return {panel.x + panel.width * 0.5F + tangent.x * across + axis.x * (along - length * 0.5F),
+            panel.y + panel.height * 0.5F + tangent.y * across + axis.y * (along - length * 0.5F)};
+  };
+  const float r = visual.radius;
+  const Size corner{r, r};
+  const auto bridge = [&](float t, float width) {
+    return point(std::lerp(visual.root, visual.foot, t) + width, (t - 1.0F) * visual.clearance);
+  };
+  // As the mouth narrows, the opposing elliptical walls meet at the waist and split into two lobes.
+  const float sine = std::min(1.0F, visual.neck / visual.indentation);
+  const float cosine = std::sqrt(1.0F - sine * sine);
+  const float k = (4.0F / 3.0F) * std::tan(0.25F * std::asin(sine));
+  const float end = (1.0F - cosine) * 0.5F;
+  const float waist = std::max(0.0F, visual.neck - visual.indentation);
+  const auto wall = [&](float side, bool at_panel) {
+    const auto at = [&](float t, float width) { return bridge(at_panel ? 1.0F - t : t, side * width); };
+    return std::array{
+        at(0, visual.neck), at(0, visual.neck - k * visual.indentation),
+        at(end - 0.5F * k * sine, waist + k * visual.indentation * cosine), at(end, waist)};
+  };
+  const auto root_right = wall(1, false);
+  const auto root_left = wall(-1, false);
+  const auto foot_right = wall(1, true);
+  const auto foot_left = wall(-1, true);
+  Path outline;
+  outline.MoveTo(root_right[0]).CubicTo(root_right[1], root_right[2], root_right[3]);
+  if (waist <= 0.0F) {
+    outline.CubicTo(root_left[2], root_left[1], root_left[0]);
+    outline.MoveTo(foot_right[3]);
+  }
+  const auto around_panel = [&](Path& path) {
+    path.LineTo(point(half - r, 0)).ArcTo(corner, 0, ArcSize::Small, ArcDirection::Clockwise, point(half, r))
+        .LineTo(point(half, length - r)).ArcTo(corner, 0, ArcSize::Small, ArcDirection::Clockwise, point(half - r, length))
+        .LineTo(point(-half + r, length)).ArcTo(corner, 0, ArcSize::Small, ArcDirection::Clockwise, point(-half, length - r))
+        .LineTo(point(-half, r)).ArcTo(corner, 0, ArcSize::Small, ArcDirection::Clockwise, point(-half + r, 0))
+        .LineTo(foot_left[0]);
+  };
+  if (panel_rim) around_panel(panel_rim->MoveTo(foot_right[0]));
+  around_panel(outline.CubicTo(foot_right[2], foot_right[1], foot_right[0]));
+  outline.CubicTo(foot_left[1], foot_left[2], foot_left[3]);
+  if (waist <= 0.0F) outline.Close();
+  else outline.CubicTo(root_left[2], root_left[1], root_left[0]);
+  return outline;
 }
 
-float popover_edge(MENU_VEC2 p, MENU_VEC2 center, MENU_VEC2 half_size,
-                   MENU_VEC2 source, MENU_VEC2 join, MENU_VEC2 outward, float neck) {
-  float panel = panel_edge(p, center, half_size);
-  if (neck <= 0.01) return panel;
-  MENU_VEC2 tangent = MENU_VEC2(-outward.y, outward.x);
-  float along = dot(p - source, outward);
-  float reach = max(dot(join - source, outward), 0.01);
-  float t = clamp(along / reach, 0.0, 1.0);
-  float curve = t * t * (3.0 - 2.0 * t);
-  float across = dot(p - source, tangent) - dot(join - source, tangent) * curve;
-  float flare = 2.0 * t - 1.0;
-  float width = neck * (0.38 + 0.62 * flare * flare);
-  float bridge = max(abs(across) - width, max(-along, along - reach));
+BackdropFilter PopoverGlass(const PopoverVisual& visual, Rect capture, bool blur) {
+  static const auto shader = [] {
+    constexpr auto body = R"(
+float popover_edge(MENU_VEC2 position, MENU_VEC2 half_size, float radius,
+                   MENU_VEC2 outward, MENU_VEC4 bridge, float indentation) {
+  MENU_VEC2 corner = abs(position) - half_size + MENU_VEC2(radius, radius);
+  float panel = length(max(corner, MENU_VEC2(0.0, 0.0))) + min(max(corner.x, corner.y), 0.0) - radius;
+  float neck = bridge.w;
+  if (neck <= 0.0) return panel;
+  float along = dot(position, outward) + dot(half_size, abs(outward));
+  float t = clamp(1.0 + along / max(bridge.z, 0.01), 0.0, 1.0);
+  float across = dot(position, MENU_VEC2(outward.y, -outward.x)) - (bridge.x + (bridge.y - bridge.x) * t);
+  float width = neck - indentation * sqrt(max(0.0, 4.0 * t * (1.0 - t)));
+  float wall = max(abs(across) - width, along - radius);
   float softness = min(4.0, neck * 0.65);
-  float blend = max(softness - abs(panel - bridge), 0.0) / max(softness, 0.01);
-  return min(panel, bridge) - softness * blend * blend * 0.25;
+  float blend = max(softness - abs(panel - wall), 0.0) / max(softness, 0.01);
+  return min(panel, wall) - 0.25 * softness * blend * blend;
 }
 
 MENU_VEC4 huxerui_backdrop(HuxerUIBackdropInput data) {
   MENU_VEC2 center = MENU_VEC2(huxerui_parameter(data, 0), huxerui_parameter(data, 1));
   MENU_VEC2 half_size = MENU_VEC2(huxerui_parameter(data, 2), huxerui_parameter(data, 3));
-  MENU_VEC2 source = MENU_VEC2(huxerui_parameter(data, 4), huxerui_parameter(data, 5));
-  MENU_VEC2 join = MENU_VEC2(huxerui_parameter(data, 6), huxerui_parameter(data, 7));
-  float neck = huxerui_parameter(data, 8);
-  MENU_VEC2 outward = MENU_VEC2(huxerui_parameter(data, 9), huxerui_parameter(data, 10));
+  MENU_VEC2 outward = MENU_VEC2(huxerui_parameter(data, 4), huxerui_parameter(data, 5));
+  MENU_VEC4 bridge = MENU_VEC4(huxerui_parameter(data, 6), huxerui_parameter(data, 7),
+                               huxerui_parameter(data, 8), huxerui_parameter(data, 9));
+  float indentation = huxerui_parameter(data, 10);
+  float radius = huxerui_parameter(data, 11);
   MENU_VEC2 p = data.position;
-  float edge = popover_edge(p, center, half_size, source, join, outward, neck);
+  MENU_VEC2 local = p - center;
+  float edge = popover_edge(local, half_size, radius, outward, bridge, indentation);
   MENU_VEC4 sharp = huxerui_sample_backdrop(data, p);
   if (edge >= 0.65) return sharp;
+  float from_root = dot(local, outward) + dot(half_size, abs(outward)) + bridge.z;
+  float attachment = bridge.w > 0.0 ? smoothstep(0.0, 1.7, from_root) : 1.0;
+  float coverage = (1.0 - smoothstep(-0.65, 0.65, edge)) * attachment * huxerui_parameter(data, 12);
+  if (huxerui_parameter(data, 13) > 0.5) {
+    return sharp + (huxerui_sample_blurred_backdrop(data, p) - sharp) * coverage;
+  }
   float depth = max(-edge, 0.0);
-  float rim = 1.0 - smoothstep(0.0, 8.0, depth);
+  float thickness = clamp(min(half_size.x, half_size.y) * 0.45, 1.0, 11.0);
+  float rim = 1.0 - smoothstep(0.0, thickness, depth);
   MENU_VEC4 glass = sharp;
   float reflection = 0.0;
   if (rim > 0.0) {
     MENU_VEC2 normal = MENU_VEC2(
-        popover_edge(p + MENU_VEC2(0.7, 0.0), center, half_size, source, join, outward, neck) - edge,
-        popover_edge(p + MENU_VEC2(0.0, 0.7), center, half_size, source, join, outward, neck) - edge);
+        popover_edge(local + MENU_VEC2(0.7, 0.0), half_size, radius, outward, bridge, indentation) - edge,
+        popover_edge(local + MENU_VEC2(0.0, 0.7), half_size, radius, outward, bridge, indentation) - edge);
     normal /= max(length(normal), 0.01);
-    glass = huxerui_sample_backdrop(data, p + normal * (8.0 * rim * rim));
-    reflection = rim * rim * (0.10 + 0.26 * max(dot(normal, MENU_VEC2(-0.55, -0.83)), 0.0));
+    glass = huxerui_sample_backdrop(data, p + normal * (thickness * rim * rim));
+    reflection = rim * rim * (0.12 + 0.44 * max(dot(normal, MENU_VEC2(-0.55, -0.83)), 0.0));
   }
   glass.rgb += (MENU_VEC3(0.86, 0.96, 1.0) * glass.a - glass.rgb) * reflection;
-  // The panel is tinted in CPU paint. Extend that tint onto the bridge outside the panel.
-  if (neck > 0.01) {
-    MENU_VEC3 tint = MENU_VEC3(huxerui_parameter(data, 11), huxerui_parameter(data, 12), huxerui_parameter(data, 13));
-    float strength = smoothstep(-0.7, 0.7, panel_edge(p, center, half_size)) * huxerui_parameter(data, 14);
-    glass.rgb += (tint * glass.a - glass.rgb) * strength;
-  }
-  // Fade in just outside the trigger so the root of the bridge leaves its glass untouched.
-  float attachment = neck > 0.01 ? smoothstep(0.0, 1.7, dot(p - source, outward)) : 1.0;
-  return sharp + (glass - sharp) * (1.0 - smoothstep(-0.65, 0.65, edge)) * attachment;
+  return sharp + (glass - sharp) * coverage;
 }
 )";
     using Language = BackdropShader::Language;
@@ -127,17 +178,17 @@ MENU_VEC4 huxerui_backdrop(HuxerUIBackdropInput data) {
         BackdropShader::Source{Language::Glsl, glsl},
         BackdropShader::Source{Language::Hlsl, hlsl_and_metal},
         BackdropShader::Source{Language::Metal, hlsl_and_metal},
-    }, 15);
+    }, 14);
   }();
   const auto& panel = visual.panel;
   const std::array parameters{
       panel.x + panel.width * 0.5F - capture.x, panel.y + panel.height * 0.5F - capture.y,
       panel.width * 0.5F, panel.height * 0.5F,
-      visual.source.x - capture.x, visual.source.y - capture.y, visual.join.x - capture.x, visual.join.y - capture.y,
-      visual.neck, visual.outward.x, visual.outward.y,
-      tint.red, tint.green, tint.blue, tint.alpha,
+      visual.outward.x, visual.outward.y, visual.root, visual.foot, visual.clearance, visual.neck, visual.indentation, visual.radius,
+      visual.visibility, blur ? 1.0F : 0.0F,
   };
-  return BackdropFilter::FromShader(shader, parameters, {.outsets = EdgeInsets::All(8.0F)});
+  return BackdropFilter::FromShader(shader, parameters, {.outsets = EdgeInsets::All(blur ? 0.0F : 11.0F),
+                                                          .blur_sigma = blur ? popover_blur_sigma : 0.0F});
 }
 
 struct PopoverContentMotion {
@@ -171,65 +222,39 @@ struct PopoverMotion {
   public:
     Extension(ViewNode& node, const PopoverMotion& motion)
         : tasks_(motion.tasks), anchor_(motion.anchor), visual_(motion.visual), style_(motion.style),
+          reveal_([ready = motion.content_ready] { ready = true; }),
           vertical_(motion.vertical) {
-      if (visual_) {
-        scale_.Set(0.0F);
-        scale_.AnimateTo(1.0F, TweenSpec{.duration = 0.52, .easing = Easing::Linear});
-      } else {
-        scale_.AnimateTo(1.0F, SpringSpec{.stiffness = 490.0F, .damping_ratio = 0.48F});
-      }
+      progress_.AnimateTo(1.0F, open_spring);
       Update(node, motion);
     }
 
     void Update(ViewNode&, const PopoverMotion& motion) {
       if (style_ != motion.style) {
         style_ = motion.style;
-        if (visual_) InvalidatePaint(PaintInvalidation::Content);
+        InvalidatePaint(PaintInvalidation::Content);
       }
       if (closing_ || !motion.finish) return;
       closing_ = true;
+      merge_start_ = std::clamp(progress_.Value(), 0.001F, 0.25F);
       finish_ = motion.finish;
-      if (visual_) {
-        // An early cancel retracts from the geometry that was actually presented.
-        closing_start_ = *visual_;
-        scale_.Set(0.0F);
-        scale_.AnimateTo(1.0F, TweenSpec{.duration = 0.34, .easing = Easing::Linear});
-      } else {
-        scale_.AnimateTo(0.34F, TweenSpec{.duration = 0.23, .easing = CubicBezierCurve{0.34F, -0.68F, 0.62F, 1.0F}});
-      }
+      progress_.AnimateTo(0.0F, close_spring);
     }
 
     FrameResult OnFrame(ViewNode& node, const FrameInfo& frame) override {
-      const auto motion = scale_.Advance(frame);
-      if (finish_ && !motion.needs_frame) {
+      const auto motion = progress_.Advance(frame);
+      if (UpdateVisual(node.Bounds())) InvalidatePaint(PaintInvalidation::Content);
+      if (!closing_ && reveal_ && visual_->content_scale >= 0.83F) tasks_.Post(std::exchange(reveal_, {}));
+      if (finish_ && (!motion.needs_frame || visual_->panel.IsEmpty())) {
         // Run dismissal and the caller's action after the current frame callback.
         tasks_.Post(std::exchange(finish_, {}));
       }
-      if (visual_) {
-        phase_ = frame.reduced_motion ? 1.0F : scale_.Value();
-        if (UpdateVisual(node.Bounds())) InvalidatePaint(PaintInvalidation::Content);
-        return {.needs_frame = motion.needs_frame};
-      }
-      if (frame.reduced_motion) return {};
-
-      const auto bounds = node.Bounds();
-      const float x = scale_.Value();
-      const float y = 1.0F - 1.22F * (1.0F - x);
-      return {
-          .needs_frame = motion.needs_frame,
-          .presentation_transform = {
-              .m11 = x,
-              .m22 = y,
-              .translate_x = (1.0F - x) * bounds.width * 0.20F,
-              .translate_y = (1.0F - y) * bounds.height * 0.12F,
-          },
-      };
+      return {.needs_frame = motion.needs_frame};
     }
 
     PaintInvalidation PrepareGeometry(ViewNode& node, TextMeasurer&) override {
-      if (!visual_) return PaintInvalidation::None;
       const Rect bounds = node.Bounds();
-      if (!anchor_->IsEmpty()) {
+      source_.reset();
+      if (anchor_ && !anchor_->IsEmpty()) {
         const Rect anchor = *anchor_;
         const Point center{anchor.x + anchor.width * 0.5F, anchor.y + anchor.height * 0.5F};
         if (const auto local = node.WindowToLocal(center)) {
@@ -243,141 +268,130 @@ struct PopoverMotion {
     }
 
     void PaintBehindContent(const ViewNode&, PaintContext& paint) const override {
-      if (!visual_ || visual_->panel.IsEmpty()) return;
+      if (visual_->panel.IsEmpty()) return;
       const auto& visual = *visual_;
       const auto panel = visual.panel;
-      const auto radii = CornerRadii{std::min(20.0F, 0.5F * std::min(panel.width, panel.height))};
-      paint.DrawShadow(panel, Color::Rgb(1, 7, 19, 0.18F * visual.content_scale), {}, 9.0F, 0.0F, radii);
-      auto fill = style_.tint;
-      switch (style_.backdrop) {
-      case GlassBackdropMode::Refraction:
-        PaintRefraction(paint, visual);
-        break;
-      case GlassBackdropMode::Blur:
-        paint.DrawBackdrop(panel, BackdropFilter::GaussianBlur(popover_optics.blur_sigma), radii);
-        break;
-      case GlassBackdropMode::Solid:
-        fill = style_.solid_fill;
-        fill.alpha = 1.0F;
-        break;
+      const CornerRadii radii{visual.radius};
+      const bool joined = visual.neck > 0.0F;
+      const bool refracting = style_.backdrop == GlassBackdropMode::Refraction;
+      Path outline, panel_rim;
+      if (joined) outline = PopoverOutline(visual, refracting ? &panel_rim : nullptr);
+      const float shadow_alpha = 0.18F * visual.content_scale * SmoothProgress(0.17F, 0.52F, visual.content_scale);
+      if (shadow_alpha >= 1.0F / 255.0F) {
+        paint.DrawShadow(panel, Color::Rgb(1, 7, 19, shadow_alpha), {}, 9.0F, 0.0F, radii);
       }
-      paint.DrawRect(panel, fill, radii);
-      if (style_.backdrop != GlassBackdropMode::Refraction || visual.neck <= 0.01F) {
-        paint.DrawBorder(panel, style_.border, StrokeStyle{.width = 0.8F}, radii);
+      auto fill = style_.tint;
+      if (style_.backdrop == GlassBackdropMode::Solid) {
+        fill = style_.solid_fill;
+        fill.alpha = visual.visibility;
+      } else {
+        fill.alpha *= std::lerp(0.55F, 1.0F, visual.content_scale) * visual.visibility;
+        const Rect capture = joined ? outline.Bounds() : panel;
+#if defined(__ANDROID__)
+        // A path clip around a backdrop makes Android replay the entire scene into a bitmap.
+        constexpr bool clip_backdrop = false;
+#else
+        const bool clip_backdrop = joined;
+#endif
+        const bool mask_blur = !refracting && ((joined && !clip_backdrop) || visual.visibility < 1.0F);
+        const auto filter = refracting || mask_blur
+            ? PopoverGlass(visual, capture, !refracting) : BackdropFilter::GaussianBlur(popover_blur_sigma);
+        if (clip_backdrop) paint.PushPathClip(outline);
+        paint.DrawBackdrop(capture, filter, joined ? CornerRadii{} : radii);
+        if (clip_backdrop) paint.PopClip();
+      }
+      auto border = style_.border;
+      border.alpha *= SmoothProgress(0.25F, 1.0F, visual.visibility);
+      if (joined) {
+        paint.FillPath(outline, fill);
+        paint.StrokePath(refracting ? std::move(panel_rim) : std::move(outline), border, StrokeStyle{.width = 0.8F});
+      } else {
+        paint.DrawRect(panel, fill, radii);
+        paint.DrawBorder(panel, border, StrokeStyle{.width = 0.8F}, radii);
       }
     }
 
   private:
-    void PaintRefraction(PaintContext& paint, const PopoverVisual& visual) const {
-      const auto panel = visual.panel;
-      Rect capture{panel.x - 1.0F, panel.y - 1.0F, panel.width + 2.0F, panel.height + 2.0F};
-      if (visual.neck > 0.01F) {
-        const float margin = visual.neck * 1.2F + 2.0F;
-        const float left = std::min(capture.x, std::min(visual.source.x, visual.join.x) - margin);
-        const float top = std::min(capture.y, std::min(visual.source.y, visual.join.y) - margin);
-        const float right = std::max(capture.x + capture.width, std::max(visual.source.x, visual.join.x) + margin);
-        const float bottom = std::max(capture.y + capture.height, std::max(visual.source.y, visual.join.y) + margin);
-        capture = {left, top, right - left, bottom - top};
-      }
-      paint.DrawBackdrop(capture, PopoverGlass(visual, capture, style_.tint));
-    }
-
     bool UpdateVisual(Rect bounds) {
       if (bounds.IsEmpty()) return false;
-      const float phase = std::clamp(phase_, 0.0F, 1.0F);
-      const PopoverVisual next = closing_ ? ClosingVisual(bounds, phase) : OpeningVisual(bounds, phase);
+      const PopoverVisual next = VisualAt(bounds, progress_.Value());
       if (*visual_ == next) return false;
       *visual_ = next;
       return true;
     }
 
-    PopoverVisual OpeningVisual(Rect bounds, float phase) const {
-      const float swell = std::sin(3.14159265F * std::clamp((phase - 0.72F) / 0.28F, 0.0F, 1.0F));
-      const float scale = std::lerp(0.12F, 1.0F, SmoothProgress(0.07F, 0.91F, phase)) + 0.032F * swell;
-      const Size size{bounds.width * scale, bounds.height * scale};
+    PopoverVisual VisualAt(Rect bounds, float phase) const {
+      if (phase <= 0.0F) return {};
+      const float cross = vertical_ ? bounds.width : bounds.height;
+      const float along = vertical_ ? bounds.height : bounds.width;
+      const float progress = std::clamp(phase, 0.0F, 1.0F);
+      const float depth = progress * std::lerp(0.68F, 1.0F, progress);
+      const float length = along * depth;
+      if (closing_ && length < 0.45F) return {};
+      const float trigger_width = source_ ? (vertical_ ? anchor_->width : anchor_->height) : 0.0F;
+      const float lip = std::min(cross, 0.72F * std::min(trigger_width, 68.0F));
+      const float visibility = closing_ && source_ ? SmoothProgress(0.0F, merge_start_, progress) : 1.0F;
+      const float spread = std::lerp(lip, cross, progress);
+      // Let the last sliver contract into its contact point before the layer is removed.
+      const float breadth = std::lerp(std::min(length, spread), spread, visibility * visibility);
+      const Size size = vertical_ ? Size{breadth, length} : Size{length, breadth};
+      const float round = 0.5F * std::min(breadth, length);
+      PopoverVisual visual{
+          .outward = source_ ? outward_ : Point{0, 1},
+          .radius = std::min(round, std::lerp(13.0F, 20.0F, depth)),
+          .visibility = visibility, .content_scale = std::max(0.01F, depth),
+      };
       Point center{bounds.width * 0.5F, bounds.height * 0.5F};
-      const auto source = source_.value_or(center);
-      const float half_extent = vertical_ ? center.y : center.x;
-      const float settled_distance = outward_.x * (center.x - source.x) + outward_.y * (center.y - source.y);
-      const bool can_attach = source_.has_value() && settled_distance >= half_extent - 0.01F;
-      if (can_attach) {
-        const float travel = SmoothProgress(0.03F, 0.73F, phase);
-        center.x = std::lerp(source.x + outward_.x * size.width * 0.5F, center.x, travel);
-        center.y = std::lerp(source.y + outward_.y * size.height * 0.5F, center.y, travel);
-        const float distance = outward_.x * (center.x - source.x) + outward_.y * (center.y - source.y);
-        const float clearance = std::max(0.0F, half_extent * scale - distance);
-        center.x += outward_.x * clearance;
-        center.y += outward_.y * clearance;
+      if (source_) {
+        const Point axis = outward_;
+        const Point tangent{axis.y, -axis.x};
+        const Point delta{center.x - source_->x, center.y - source_->y};
+        const float gap = delta.x * axis.x + delta.y * axis.y - along * 0.5F;
+        if (gap >= -0.01F) {
+          const float drift = (delta.x * tangent.x + delta.y * tangent.y) * progress * visibility;
+          const float tension = 4.0F * depth * (1.0F - depth);
+          const float clearance = (gap * depth + std::min(7.0F, along * 0.08F) * tension) * visibility;
+          const float distance = clearance + length * 0.5F;
+          center = {source_->x + axis.x * distance + tangent.x * drift,
+                    source_->y + axis.y * distance + tangent.y * drift};
+          const float straight = breadth * 0.5F - visual.radius;
+          const float max_neck = std::min({11.0F, trigger_width * 0.34F, straight});
+          const float neck = max_neck * (1.0F - SmoothProgress(0.46F, 0.91F, progress)) *
+                             (1.0F - SmoothProgress(16.0F, 32.0F, clearance));
+          const float root = -drift;
+          const float slip_limit = 0.4F * std::max(0.0F, clearance);
+          const float slip = std::clamp(0.13F * drift, -slip_limit, slip_limit);
+          const float foot = std::clamp(root + slip, -straight + neck, straight - neck);
+          const float width = neck * (1.0F - SmoothProgress(24.0F, 48.0F, std::abs(foot - root)));
+          if (width > 0.12F && clearance > 0.01F) {
+            visual.root = root;
+            visual.foot = foot;
+            visual.clearance = clearance;
+            visual.neck = width;
+            visual.indentation = 0.62F * max_neck;
+          }
+        }
       }
-      PopoverVisual next{
-          .panel = {center.x - size.width * 0.5F, center.y - size.height * 0.5F, size.width, size.height},
-          .content_scale = std::max(0.01F, scale * SmoothProgress(0.39F, 0.84F, phase)),
-      };
-      const float neck = 11.0F * SmoothProgress(0.0F, 0.16F, phase) * (1.0F - SmoothProgress(0.46F, 0.82F, phase));
-      if (can_attach) Connect(next, source, center, neck);
-      return next;
-    }
-
-    PopoverVisual ClosingVisual(Rect bounds, float phase) const {
-      const auto& start = closing_start_;
-      if (start.panel.IsEmpty() || phase >= 1.0F) return {};
-
-      const float across = 1.0F - SmoothProgress(0.03F, 0.96F, phase);
-      const float along = 1.0F - SmoothProgress(0.16F, 1.0F, phase);
-      const Size size{start.panel.width * (vertical_ ? across : along),
-                      start.panel.height * (vertical_ ? along : across)};
-      Point center{start.panel.x + start.panel.width * 0.5F, start.panel.y + start.panel.height * 0.5F};
-      const auto source = source_.value_or(center);
-      const float half_extent = (vertical_ ? size.height : size.width) * 0.5F;
-      const float distance = outward_.x * (center.x - source.x) + outward_.y * (center.y - source.y);
-      const float start_extent = (vertical_ ? start.panel.height : start.panel.width) * 0.5F;
-      const bool can_attach = source_.has_value() && distance >= start_extent - 0.01F;
-      float neck = 0.0F;
-      if (can_attach) {
-        const float travel = SmoothProgress(0.07F, 0.93F, phase);
-        center.x = std::lerp(center.x, source.x + outward_.x * half_extent, travel);
-        center.y = std::lerp(center.y, source.y + outward_.y * half_extent, travel);
-        // Let the panel approach the trigger before forming a neck across the remaining gap.
-        const float gap = (distance - half_extent) * (1.0F - travel);
-        const float cross_extent = (vertical_ ? size.width : size.height) * 0.5F;
-        const float reaching = SmoothProgress(0.28F, 0.62F, phase) * (1.0F - SmoothProgress(3.0F, 17.0F, gap));
-        neck = std::max(start.neck * (1.0F - SmoothProgress(0.0F, 0.30F, phase)),
-                        std::min(9.0F, cross_extent * 0.67F) * reaching);
-      }
-      const float content_scale = start.content_scale * (1.0F - SmoothProgress(0.0F, 0.45F, phase));
-      const float content_fit = std::min(size.width / bounds.width, size.height / bounds.height);
-      PopoverVisual next{
-          .panel = {center.x - size.width * 0.5F, center.y - size.height * 0.5F, size.width, size.height},
-          .content_scale = std::max(0.01F, std::min(content_scale, content_fit)),
-      };
-      if (can_attach) Connect(next, source, center, neck);
-      return next;
-    }
-
-    void Connect(PopoverVisual& visual, Point source, Point center, float neck) const {
-      if (neck <= 0.01F) return;
-      const float reach = 0.76F * (vertical_ ? visual.panel.height : visual.panel.width) * 0.5F;
-      visual.source = source;
-      visual.join = {center.x - outward_.x * reach, center.y - outward_.y * reach};
-      visual.outward = outward_;
-      visual.neck = neck;
+      visual.panel = {center.x - size.width * 0.5F, center.y - size.height * 0.5F, size.width, size.height};
+      return visual;
     }
 
     TaskScope tasks_;
     std::shared_ptr<const Rect> anchor_;
     std::shared_ptr<PopoverVisual> visual_;
     GlassStyle style_;
-    MotionController scale_{0.54F};
+    MotionController progress_{0.0F};
+    std::function<void()> reveal_;
     std::function<void()> finish_;
-    PopoverVisual closing_start_;
     std::optional<Point> source_;
     Point outward_;
-    float phase_ = 0.0F;
     bool vertical_;
     bool closing_ = false;
+    float merge_start_ = 0.25F;
   };
 
   TaskScope tasks;
+  State<bool> content_ready;
   std::function<void()> finish;
   std::shared_ptr<const Rect> anchor;
   std::shared_ptr<PopoverVisual> visual;
@@ -454,10 +468,15 @@ View GlassMenuContent(GlassPopoverContext popover, const std::vector<GlassMenuIt
   );
 }
 
+struct PopoverBody {
+  GlassPopoverFactory build;
+  bool text_only = false;
+};
+
 [[huxerui::composable]]
 View GlassPopoverContent(
     PopupContext popup,
-    const GlassPopoverFactory& content,
+    const PopoverBody& content,
     const DismissalState& dismissal,
     const std::shared_ptr<const Rect>& anchor,
     bool vertical
@@ -474,45 +493,44 @@ View GlassPopoverContent(
   const auto& style = UseEnvironment<GlassStyle>();
   const auto tasks = UseTaskScope();
   auto body = Stack {
-    content(GlassPopoverAccess::Create(popup.Id(), [weak_close = std::weak_ptr(close)](std::function<void()> action) {
+    content.build(GlassPopoverAccess::Create(popup.Id(), [weak_close = std::weak_ptr(close)](std::function<void()> action) {
       if (const auto state = weak_close.lock()) RequestPopoverDismissal(*state, std::move(action));
     })),
   };
-  if (anchor) {
-    const std::shared_ptr<PopoverVisual> visual = UseState(std::make_shared<PopoverVisual>());
-    // Anchor coordinates belong to the parent, separate from the animated content transform.
-    View animated_body = std::move(body).With(PopoverContentMotion{visual});
-    return Stack{std::move(animated_body)}.With(
-        Foreground(style.foreground), PopoverMotion{tasks, std::move(finish), anchor, visual, style, vertical}
-    );
-  }
-  return std::move(body).With(
-      GlassSurface{.optics = popover_optics, .use_theme_tint = true},
-      Foreground(style.foreground),
-      CornerRadius(20.0F),
-      Shadow{Color::Rgb(1, 7, 19, 0.30F), {}, 12.0F, 0.0F},
-      PopoverMotion{tasks, std::move(finish), {}, {}, style}
+  const std::shared_ptr<PopoverVisual> visual = UseState(std::make_shared<PopoverVisual>());
+  const auto ready = UseState(false);
+  const bool reveal = !request.requested && (ready || UseTheme().motion.reduced_motion);
+  Opacity ink{AnimateTo(reveal ? 1.0F : 0.0F,
+      TweenSpec{.duration = reveal ? 0.09 : 0.055, .easing = Easing::EaseOut})};
+#if defined(__ANDROID__)
+  // Fractional subtree opacity isolates nested glass controls from the GPU backdrop pass.
+  if (!content.text_only && style.backdrop != GlassBackdropMode::Solid) ink = Opacity{reveal ? 1.0F : 0.0F};
+#endif
+  // Keep the measured trigger separate from the moving content and its hit targets.
+  View animated_body = std::move(body).With(PopoverContentMotion{visual}, ink);
+  return Stack{std::move(animated_body)}.With(
+      Foreground(style.foreground), PopoverMotion{tasks, ready, std::move(finish), anchor, visual, style, vertical}
   );
 }
 
-GlassPopoverFactory MakeGlassMenuContent(std::vector<GlassMenuItem> items) {
+PopoverBody MakeGlassMenuContent(std::vector<GlassMenuItem> items) {
   if (items.empty() || std::ranges::any_of(items, [](const GlassMenuItem& item) {
         return item.enabled && !item.on_click;
       })) {
     throw std::invalid_argument("HuxerUI LiquidGlass menu requires items and callbacks for enabled items");
   }
-  return [items = std::move(items)](GlassPopoverContext popover) {
+  return {.build = [items = std::move(items)](GlassPopoverContext popover) {
     return GlassMenuContent(std::move(popover), items);
-  };
+  }, .text_only = true};
 }
 
 PopupFactory MakeGlassPopover(
-    GlassPopoverFactory content,
+    PopoverBody content,
     DismissalState dismissal = {},
     std::shared_ptr<const Rect> anchor = {},
     bool vertical = true
 ) {
-  if (!content) throw std::invalid_argument("HuxerUI LiquidGlass popover requires a content factory");
+  if (!content.build) throw std::invalid_argument("HuxerUI LiquidGlass popover requires a content factory");
   return [content = std::move(content),
           dismissal = std::move(dismissal),
           anchor = std::move(anchor), vertical](PopupContext popup) {
@@ -523,7 +541,7 @@ PopupFactory MakeGlassPopover(
 LayerId ShowPopover(
     const PopupHandle& popup,
     const ViewHandle& target,
-    GlassPopoverFactory content,
+    PopoverBody content,
     PopupOptions options,
     std::shared_ptr<const Rect> anchor
 ) {
@@ -548,11 +566,11 @@ void GlassPopoverContext::Dismiss(std::function<void()> on_dismissed) const {
 }
 
 PopupFactory GlassPopover(GlassPopoverFactory content) {
-  return MakeGlassPopover(std::move(content));
+  return MakeGlassPopover({std::move(content)});
 }
 
 PopupFactory GlassMenu(std::vector<GlassMenuItem> items) {
-  return GlassPopover(MakeGlassMenuContent(std::move(items)));
+  return MakeGlassPopover(MakeGlassMenuContent(std::move(items)));
 }
 
 GlassPopoverAnchor::GlassPopoverAnchor(ViewHandle target, std::shared_ptr<Rect> bounds)
@@ -580,25 +598,25 @@ GlassPopoverAnchor UseGlassPopoverAnchor() {
 LayerId ShowGlassPopover(
     const PopupHandle& popup, const ViewHandle& anchor, GlassPopoverFactory content, PopupOptions options
 ) {
-  return ShowPopover(popup, anchor, std::move(content), std::move(options), {});
+  return ShowPopover(popup, anchor, {std::move(content)}, std::move(options), {});
 }
 
 LayerId ShowGlassPopover(
     const PopupHandle& popup, const GlassPopoverAnchor& anchor, GlassPopoverFactory content, PopupOptions options
 ) {
-  return ShowPopover(popup, anchor.target_, std::move(content), std::move(options), anchor.bounds_);
+  return ShowPopover(popup, anchor.target_, {std::move(content)}, std::move(options), anchor.bounds_);
 }
 
 LayerId ShowGlassMenu(
     const PopupHandle& popup, const ViewHandle& anchor, std::vector<GlassMenuItem> items, PopupOptions options
 ) {
-  return ShowGlassPopover(popup, anchor, MakeGlassMenuContent(std::move(items)), std::move(options));
+  return ShowPopover(popup, anchor, MakeGlassMenuContent(std::move(items)), std::move(options), {});
 }
 
 LayerId ShowGlassMenu(
     const PopupHandle& popup, const GlassPopoverAnchor& anchor, std::vector<GlassMenuItem> items, PopupOptions options
 ) {
-  return ShowGlassPopover(popup, anchor, MakeGlassMenuContent(std::move(items)), std::move(options));
+  return ShowPopover(popup, anchor.target_, MakeGlassMenuContent(std::move(items)), std::move(options), anchor.bounds_);
 }
 
 } // namespace huxerui::liquidglass

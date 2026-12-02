@@ -1,4 +1,5 @@
 #include <huxerui/liquidglass.h>
+#include "glass_optics.h"
 
 #include <algorithm>
 #include <array>
@@ -14,6 +15,7 @@
 #include <huxerui/layout.h>
 #include <huxerui/semantics.h>
 #include <huxerui/state.h>
+#include <huxerui/theme.h>
 
 namespace huxerui::liquidglass {
 namespace {
@@ -40,11 +42,39 @@ struct GlassActionSurface {
   }
 };
 
-void PaintThumb(PaintContext& paint, Rect lens, float progress, float held, float stretch, float opacity) {
+void PaintLensSurface(PaintContext& paint, Rect lens, CornerRadii radii, const GlassStyle& style, float opacity) {
+  auto fill = style.tint;
+  if (style.backdrop == GlassBackdropMode::Solid) {
+    fill = style.solid_fill;
+    fill.alpha = 1.0F;
+  } else {
+    if (opacity == 1.0F) {
+      if (style.backdrop == GlassBackdropMode::Refraction) {
+        static const auto filter = MakeFilter({.blur_sigma = 1.0F, .refraction = 4.0F, .edge_width = 4.0F,
+                                               .dispersion = 0.35F, .highlight = 0.64F});
+        paint.DrawBackdrop(lens, filter, radii);
+      } else {
+        paint.DrawBackdrop(lens, BackdropFilter::GaussianBlur(Options{}.blur_sigma), radii);
+      }
+    }
+    fill.alpha *= opacity;
+  }
+  auto border = style.border;
+  border.alpha *= opacity;
+  paint.DrawRect(lens, fill, radii);
+  paint.DrawBorder(lens, border, StrokeStyle{.width = 1.0F}, radii);
+}
+
+void PaintThumb(PaintContext& paint, Rect lens, float progress, float held, float stretch, float opacity,
+                const GlassStyle& style) {
   const float width = lens.width;
   const float height = lens.height;
   const CornerRadii radii{std::min(width, height) * 0.5F};
   paint.DrawShadow(lens, Color::Rgb(2, 10, 23, 0.36F * opacity), {}, 4.0F, 0.0F, radii);
+  if (style.backdrop != GlassBackdropMode::Refraction) {
+    PaintLensSurface(paint, lens, radii, style, opacity);
+    return;
+  }
   if (opacity == 1.0F) {
     paint.DrawBackdrop(lens, MakeFilter({
         .blur_sigma = 0.0F,
@@ -65,12 +95,214 @@ void PaintThumb(PaintContext& paint, Rect lens, float progress, float held, floa
                    StrokeStyle{.width = 0.95F, .cap = StrokeCap::Round});
 }
 
+template <class Control> struct ThemedControl {
+  Control control;
+
+  void Configure(ModifierContext& context) const {
+    auto resolved = control;
+    resolved.style = context.GetEnvironment<GlassStyle>();
+    context.Apply(std::move(resolved));
+  }
+};
+
+struct TextFieldLens {
+  GlassStyle style;
+  CornerRadii radii;
+  float focus_width;
+  TextOffset caret;
+  bool reduced_motion;
+  bool operator==(const TextFieldLens&) const = default;
+
+  class Extension;
+};
+
+class TextFieldLens::Extension final : public NodeExtension {
+public:
+  Extension(ViewNode&, const TextFieldLens& lens) : lens_(lens) {}
+
+  void Update(ViewNode& node, const TextFieldLens& lens) {
+    const bool moved = lens.caret != lens_.caret;
+    lens_ = lens;
+    if (!CanRipple()) wave_.Set(1.0F);
+    else if (moved && node.IsFocused() && !wave_.IsRunning()) Ripple();
+    InvalidatePaint(PaintInvalidation::Content);
+  }
+
+  void OnInteraction(ViewNode& node, const InteractionState& state, const std::optional<InteractionEvent>& event) override {
+    const bool entered = state.focused && !focused_;
+    // Editing keys can set focus_visible after a pointer has already focused the field.
+    if (entered || !state.focus_visible) show_focus_ring_ = state.focus_visible;
+    focused_ = state.focused;
+    if (!state.enabled || !focused_) wave_.Set(1.0F);
+    if (event && event->type == InteractionEvent::Type::Press && event->position && node.Bounds().width > 0.0F) {
+      origin_ = std::clamp(event->position->x / node.Bounds().width, 0.0F, 1.0F);
+      if (state.enabled && CanRipple()) Ripple();
+    } else if (entered && CanRipple()) {
+      Ripple();
+    }
+    InvalidatePaint(PaintInvalidation::Content);
+  }
+
+  FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
+    const auto motion = wave_.Advance(frame);
+    if (motion.changed) InvalidatePaint(PaintInvalidation::Content);
+    return {.needs_frame = motion.needs_frame};
+  }
+
+  void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
+    const Rect box = node.Bounds();
+    if (box.IsEmpty()) return;
+    const auto& style = lens_.style;
+    const auto& radii = lens_.radii;
+    if (style.backdrop == GlassBackdropMode::Solid) {
+      auto fill = style.solid_fill;
+      fill.alpha = 1.0F;
+      paint.DrawRect(box, fill, radii);
+    } else {
+      const auto filter = style.backdrop == GlassBackdropMode::Refraction
+          ? optics::TextFieldFilter(origin_, wave_.Value()) : BackdropFilter::GaussianBlur(Options{}.blur_sigma);
+      paint.DrawBackdrop(box, filter, radii);
+      auto tint = style.tint;
+      tint.alpha *= 0.60F;
+      auto edge_tint = tint;
+      edge_tint.alpha *= 0.42F;
+      const float opacity = node.IsEnabled() ? 1.0F : 0.48F;
+      paint.DrawRect(box, LinearGradient{
+          .start = {0.5F, 0.0F}, .end = {0.5F, 1.0F},
+          .stops = {{0.0F, edge_tint}, {0.22F, tint}, {0.78F, tint}, {1.0F, edge_tint}},
+      }, radii);
+      const float progress = wave_.Value();
+      if (progress > 0.0F && progress < 1.0F) {
+        // The caustics travel with the two fronts in the backdrop shader.
+        const float travel = std::min(220.0F, box.width) * progress;
+        const float lift = std::min(6.0F, box.height * 0.15F) * std::min(1.0F, progress * 10.0F) * (1.0F - progress);
+        const float span = std::min(34.0F, box.width * 0.20F);
+        const float y = box.y + box.height - 2.0F;
+        auto reflection = style.focus;
+        reflection.alpha *= 0.46F * opacity * (1.0F - progress);
+        paint.PushClip(box, radii);
+        for (float direction : {-1.0F, 1.0F}) {
+          const float x = box.x + box.width * origin_ + direction * travel;
+          Path crest;
+          crest.MoveTo({x - span, y}).CubicTo({x - span * 0.45F, y}, {x, y - 2.0F * lift}, {x + span, y})
+              .CubicTo({x, y - 0.65F * lift}, {x - span * 0.45F, y + 0.5F}, {x - span, y}).Close();
+          paint.FillPath(std::move(crest), reflection);
+        }
+        paint.PopClip();
+      }
+    }
+    if (show_focus_ring_ && lens_.focus_width > 0.0F) {
+      paint.DrawBorder(box, style.focus, StrokeStyle{.width = lens_.focus_width}, radii);
+    }
+  }
+
+private:
+  bool CanRipple() const { return !lens_.reduced_motion && lens_.style.backdrop == GlassBackdropMode::Refraction; }
+
+  void Ripple() {
+    wave_.Set(0.0F);
+    wave_.AnimateTo(1.0F, TweenSpec{.duration = 0.62, .easing = Easing::EaseOut});
+  }
+
+  TextFieldLens lens_;
+  MotionController wave_{1.0F};
+  float origin_ = 0.08F;
+  bool focused_ = false;
+  bool show_focus_ring_ = false;
+};
+
+struct CheckboxGlass {
+  static constexpr float size = 22.0F;
+  bool checked;
+  GlassStyle style;
+  bool operator==(const CheckboxGlass&) const = default;
+
+  class Extension final : public NodeExtension {
+  public:
+    Extension(ViewNode& node, const CheckboxGlass& box)
+        : progress_(box.checked ? 1.0F : 0.0F), style_(box.style), enabled_(node.IsEnabled()) {}
+
+    void Update(ViewNode&, const CheckboxGlass& box) {
+      style_ = box.style;
+      progress_.AnimateTo(box.checked ? 1.0F : 0.0F, SpringSpec{.stiffness = 440.0F, .damping_ratio = 0.65F});
+      InvalidatePaint(PaintInvalidation::Content);
+    }
+
+    void OnInteraction(ViewNode&, const InteractionState& state, const std::optional<InteractionEvent>&) override {
+      if (enabled_ == state.enabled) return;
+      enabled_ = state.enabled;
+      InvalidatePaint(PaintInvalidation::Content);
+    }
+
+    FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
+      const auto motion = progress_.Advance(frame);
+      if (motion.changed) InvalidatePaint(PaintInvalidation::Content);
+      return {.needs_frame = motion.needs_frame};
+    }
+
+    void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
+      const auto bounds = node.ContentBounds();
+      const float extent = std::min({CheckboxGlass::size, bounds.width, bounds.height});
+      if (extent <= 0.0F) return;
+      const float phase = std::clamp(progress_.Value(), 0.0F, 1.0F);
+      const float side = extent * (1.0F - 0.14F * std::sin(3.14159265F * progress_.Value()));
+      const Rect box{bounds.x + (extent - side) * 0.5F, bounds.y + (bounds.height - side) * 0.5F, side, side};
+      const CornerRadii radii{side * 0.36F};
+      const float opacity = enabled_ ? 1.0F : 0.48F;
+      const bool solid = style_.backdrop == GlassBackdropMode::Solid;
+      if (!solid) paint.DrawShadow(box, Color::Rgb(3, 10, 24, 0.24F * opacity), {0.0F, 1.0F}, 2.0F, 0.0F, radii);
+      PaintLensSurface(paint, box, radii, style_, opacity);
+      auto fill = style_.selected_fill;
+      fill.alpha *= phase * opacity;
+      paint.DrawRect(box, fill, radii);
+      if (solid) {
+        auto border = style_.border;
+        border.alpha *= phase * opacity;
+        paint.DrawBorder(box, border, StrokeStyle{.width = 1.25F}, radii);
+      }
+      if (!solid) {
+        paint.DrawRect(box, LinearGradient{
+            .start = {0.36F, 0.0F}, .end = {0.64F, 1.0F},
+            .stops = {{0.0F, Color::Rgb(246, 251, 255, (0.22F + 0.16F * phase) * opacity)},
+                      {0.45F, Color::Transparent()}, {1.0F, Color::Rgb(210, 235, 252, 0.12F * opacity)}},
+        }, radii);
+        Path glint;
+        glint.MoveTo({box.x + side * 0.12F, box.y + side * 0.34F})
+            .CubicTo({box.x + side * 0.16F, box.y + side * 0.15F},
+                     {box.x + side * 0.29F, box.y + side * 0.10F},
+                     {box.x + side * 0.47F, box.y + side * 0.10F});
+        paint.StrokePath(std::move(glint), Color::Rgb(245, 251, 255, 0.58F * opacity),
+                         StrokeStyle{.width = side * 0.038F, .cap = StrokeCap::Round});
+      }
+      if (phase == 0.0F) return;
+
+      const float y = box.y + side * 0.12F * (1.0F - phase);
+      Path mark;
+      mark.MoveTo({box.x + side * 0.26F, y + side * 0.51F})
+          .LineTo({box.x + side * 0.44F, y + side * 0.67F})
+          .LineTo({box.x + side * 0.75F, y + side * 0.35F});
+      auto ink = style_.foreground;
+      ink.alpha *= phase * opacity;
+      paint.StrokePath(mark, ink, StrokeStyle{.width = side * 0.09F, .cap = StrokeCap::Round, .join = StrokeJoin::Round});
+    }
+
+  private:
+    MotionController progress_;
+    GlassStyle style_;
+    bool enabled_;
+  };
+};
+
 struct SwitchGlass {
   class Extension final : public NodeExtension {
   public:
-    Extension(ViewNode&, const SwitchGlass& glass) : position_(glass.checked ? 1.0F : 0.0F) {}
+    Extension(ViewNode&, const SwitchGlass& glass) : position_(glass.checked ? 1.0F : 0.0F), style_(glass.style) {}
 
     void Update(ViewNode&, const SwitchGlass& glass) {
+      if (style_ != glass.style) {
+        style_ = glass.style;
+        InvalidatePaint(PaintInvalidation::Foreground);
+      }
       const float target = glass.checked ? 1.0F : 0.0F;
       if (position_.Target() != target) {
         position_.AnimateTo(target, SpringSpec{.stiffness = 420.0F, .damping_ratio = 0.62F});
@@ -115,7 +347,7 @@ struct SwitchGlass {
       const float width = rest_width + 7.0F * held + 1.5F * stretch;
       const float height = track_height + 2.0F + 5.0F * held - 0.44F * stretch;
       const Rect lens{center_x - width * 0.5F, center_y - height * 0.5F - 1.5F * held, width, height};
-      PaintThumb(paint, lens, progress, held, stretch, opacity);
+      PaintThumb(paint, lens, progress, held, stretch, opacity, style_);
     }
 
   private:
@@ -148,10 +380,12 @@ struct SwitchGlass {
 
     MotionController position_;
     MotionController press_;
+    GlassStyle style_;
     bool reduced_motion_ = false;
   };
 
   bool checked;
+  GlassStyle style{};
   bool operator==(const SwitchGlass&) const = default;
 };
 
@@ -166,12 +400,13 @@ struct SliderGlass {
   class Extension final : public NodeExtension {
   public:
     Extension(ViewNode& node, const SliderGlass& slider)
-        : value_(slider.value), range_(slider.range), enabled_(node.IsEnabled()) {}
+        : value_(slider.value), range_(slider.range), style_(slider.style), enabled_(node.IsEnabled()) {}
 
     void Update(ViewNode&, const SliderGlass& slider) {
       cancel_pending_ |= pointer_.has_value() && range_ != slider.range;
       value_ = slider.value;
       range_ = slider.range;
+      style_ = slider.style;
       InvalidatePaint(PaintInvalidation::Foreground);
     }
 
@@ -290,7 +525,7 @@ struct SliderGlass {
       const float width = 19.0F + 15.0F * held;
       const float height = 19.0F + 10.0F * held;
       const Rect thumb{center_x - width * 0.5F, center_y - height * 0.5F - held, width, height};
-      PaintThumb(paint, thumb, progress, held, 0.0F, opacity);
+      PaintThumb(paint, thumb, progress, held, 0.0F, opacity, style_);
     }
 
   private:
@@ -343,6 +578,7 @@ struct SliderGlass {
 
     float value_;
     GlassSliderRange range_;
+    GlassStyle style_;
     std::optional<std::int64_t> pointer_;
     float proposal_ = 0.0F;
     float grab_offset_ = 0.0F;
@@ -354,12 +590,89 @@ struct SliderGlass {
 
   float value;
   GlassSliderRange range;
+  GlassStyle style{};
   bool operator==(const SliderGlass&) const = default;
 };
 
 constexpr float droplet_margin = 1.0F;
 constexpr float droplet_refraction = 20.0F;
 constexpr float droplet_dispersion = 0.85F;
+
+struct SegmentLens {
+  class Extension final : public NodeExtension {
+  public:
+    Extension(ViewNode&, const SegmentLens& lens)
+        : position_(static_cast<float>(lens.selected)), count_(lens.count), style_(lens.style) {}
+
+    void Update(ViewNode&, const SegmentLens& lens) {
+      const float target = static_cast<float>(lens.selected);
+      if (count_ != lens.count) position_.Set(target);
+      else if (position_.Target() != target) {
+        position_.AnimateTo(target, SpringSpec{.stiffness = 320.0F, .damping_ratio = 0.72F});
+      }
+      count_ = lens.count;
+      style_ = lens.style;
+      InvalidatePaint(PaintInvalidation::Both);
+    }
+
+    FrameResult OnFrame(ViewNode&, const FrameInfo& frame) override {
+      const auto motion = position_.Advance(frame);
+      if (motion.changed || motion.needs_frame) InvalidatePaint(PaintInvalidation::Both);
+      return {.needs_frame = motion.needs_frame};
+    }
+
+    void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
+      const Rect lens = Bounds(node);
+      if (lens.IsEmpty()) return;
+      const CornerRadii radii{0.5F * std::min(lens.width, lens.height)};
+      paint.DrawShadow(lens, Color::Rgb(3, 10, 24, 0.28F), {0.0F, 1.0F}, 2.0F, 0.0F, radii);
+      if (style_.backdrop == GlassBackdropMode::Solid) {
+        paint.DrawRect(lens, style_.selected_fill, radii);
+        paint.DrawBorder(lens, style_.border, StrokeStyle{.width = 1.25F}, radii);
+        return;
+      }
+      paint.DrawRect(lens, LinearGradient{
+          .start = {0.36F, 0.0F}, .end = {0.64F, 1.0F},
+          .stops = {{0.0F, Color::Rgb(246, 251, 255, 0.45F)}, {0.32F, style_.selected_fill},
+                    {0.72F, style_.hover}, {1.0F, style_.selected_fill}},
+      }, radii);
+      paint.DrawBorder(lens, style_.border, StrokeStyle{.width = 1.0F}, radii);
+    }
+
+    void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
+      if (style_.backdrop != GlassBackdropMode::Refraction) return;
+      const Rect lens = Bounds(node);
+      if (lens.IsEmpty()) return;
+      static const auto filter = MakeFilter({.blur_sigma = 0.0F, .refraction = 7.0F, .edge_width = 6.0F,
+                                             .dispersion = 0.55F, .highlight = 0.60F});
+      paint.DrawBackdrop(lens, filter, CornerRadii{0.5F * std::min(lens.width, lens.height)});
+    }
+
+  private:
+    Rect Bounds(const ViewNode& node) const {
+      const auto bounds = node.ContentBounds();
+      const float slot = bounds.width / static_cast<float>(count_);
+      const float inset = std::min({3.0F, slot * 0.12F, bounds.height * 0.12F});
+      const float velocity = position_.Velocity();
+      const float speed = std::min(1.0F, std::abs(velocity) * 0.12F);
+      const float stretch = speed * std::min(slot * 0.35F, bounds.height * 0.72F);
+      const float width = std::min(bounds.width - 2.0F * inset, slot - 2.0F * inset + stretch);
+      const float height = (bounds.height - 2.0F * inset) * (1.0F - speed * 0.15F);
+      const float center = (position_.Value() + 0.5F) * slot - std::copysign(stretch * 0.35F, velocity);
+      const float x = std::clamp(center - width * 0.5F, inset, std::max(inset, bounds.width - inset - width));
+      return {bounds.x + x, bounds.y + (bounds.height - height) * 0.5F, width, height};
+    }
+
+    MotionController position_;
+    std::size_t count_;
+    GlassStyle style_;
+  };
+
+  std::size_t selected;
+  std::size_t count;
+  GlassStyle style;
+  bool operator==(const SegmentLens&) const = default;
+};
 
 const Bitmap& PressLight() {
   static const Bitmap bitmap = [] {
@@ -447,9 +760,10 @@ TAB_VEC4 huxerui_backdrop(HuxerUIBackdropInput data) {
     }, 4);
   }();
   const std::array parameters{taper, droplet_margin, droplet_refraction, lift};
-  return BackdropFilter::FromShader(
-      shader, parameters, {.outsets = EdgeInsets::All(droplet_refraction + droplet_dispersion)}
-  );
+  // The rim band and inward vector have magnitude at most one, so bend and fringe bound the furthest sample.
+  const float bend = std::min(1.0F, 0.38F + 0.57F * lift + 0.20F * std::abs(taper));
+  const float outsets = droplet_refraction * bend + droplet_dispersion * lift;
+  return BackdropFilter::FromShader(shader, parameters, {.outsets = EdgeInsets::All(outsets)});
 }
 
 struct SelectionRequested : Event<void(std::size_t)> {};
@@ -459,10 +773,14 @@ struct TabIndicator {
   class Extension final : public NodeExtension {
   public:
     Extension(ViewNode&, const TabIndicator& indicator)
-        : selected_(indicator.selected), count_(indicator.count), left_(static_cast<float>(selected_)),
-          right_(static_cast<float>(selected_) + 1.0F) {}
+        : selected_(indicator.selected), count_(indicator.count), style_(indicator.style),
+          left_(static_cast<float>(selected_)), right_(static_cast<float>(selected_) + 1.0F) {}
 
     void Update(ViewNode&, const TabIndicator& indicator) {
+      if (style_ != indicator.style) {
+        style_ = indicator.style;
+        InvalidatePaint(PaintInvalidation::Both);
+      }
       if (count_ != indicator.count) {
         count_ = indicator.count;
         pointer_.reset();
@@ -522,7 +840,7 @@ struct TabIndicator {
         left_.Set(center - 0.5F);
         right_.Set(center + 0.5F);
         SetPreview(static_cast<std::size_t>(center));
-        InvalidatePaint(PaintInvalidation::Foreground);
+        InvalidateIndicator();
         return accepted ? PointerResult::CancelTarget : PointerResult::Handled;
       }
 
@@ -544,11 +862,25 @@ struct TabIndicator {
       const bool changed =
           left.changed || right.changed || lift.changed || bend.changed || reduced_motion_ != frame.reduced_motion;
       reduced_motion_ = frame.reduced_motion;
-      if (changed) InvalidatePaint(PaintInvalidation::Foreground);
+      if (changed) InvalidateIndicator();
       return {.needs_frame = left.needs_frame || right.needs_frame || lift.needs_frame || bend.needs_frame};
     }
 
+    void PaintBehindContent(const ViewNode& node, PaintContext& paint) const override {
+      if (style_.backdrop != GlassBackdropMode::Refraction) PaintIndicator(node, paint);
+    }
+
     void PaintAboveContent(const ViewNode& node, PaintContext& paint) const override {
+      if (style_.backdrop == GlassBackdropMode::Refraction) PaintIndicator(node, paint);
+    }
+
+  private:
+    void InvalidateIndicator() {
+      InvalidatePaint(style_.backdrop == GlassBackdropMode::Refraction ? PaintInvalidation::Foreground
+                                                                       : PaintInvalidation::Content);
+    }
+
+    void PaintIndicator(const ViewNode& node, PaintContext& paint) const {
       const auto bounds = node.ContentBounds();
       const float count = static_cast<float>(count_);
       const float slot = bounds.width / count;
@@ -562,15 +894,16 @@ struct TabIndicator {
       const float direction = reduced_motion_ ? 0.0F : dragging_ ? bend_.Value() : stretch * spring_direction;
       const float expansion = 6.0F * lift;
       const float width_gain = expansion + std::abs(direction) * 3.5F;
-      paint.DrawBackdrop(
-          {bounds.x + (center - half_width) * slot - width_gain,
-           bounds.y - expansion + (drag_offset_y_ - 2.0F) * lift,
-           2.0F * half_width * slot + width_gain * 2.0F, bounds.height + expansion * 2.0F},
-          TabGlass(direction, lift)
-      );
+      const Rect lens{bounds.x + (center - half_width) * slot - width_gain,
+                      bounds.y - expansion + (drag_offset_y_ - 2.0F) * lift,
+                      2.0F * half_width * slot + width_gain * 2.0F, bounds.height + expansion * 2.0F};
+      if (style_.backdrop == GlassBackdropMode::Refraction) {
+        paint.DrawBackdrop(lens, TabGlass(direction, lift));
+      } else {
+        PaintLensSurface(paint, lens, CornerRadii{0.5F * std::min(lens.width, lens.height)}, style_, 1.0F);
+      }
     }
 
-  private:
     float DragCenter(Rect bounds, float x) const {
       const float count = static_cast<float>(count_);
       return std::clamp((x - bounds.x) * count / bounds.width + grab_offset_, 0.5F, count - 0.5F);
@@ -611,6 +944,7 @@ struct TabIndicator {
 
     std::size_t selected_;
     std::size_t count_;
+    GlassStyle style_;
     MotionController left_;
     MotionController right_;
     MotionController lift_;
@@ -626,6 +960,7 @@ struct TabIndicator {
 
   std::size_t selected;
   std::size_t count;
+  GlassStyle style;
 
   bool operator==(const TabIndicator&) const = default;
 };
@@ -708,6 +1043,50 @@ View GlassButton(StringVariant label) {
   );
 }
 
+[[huxerui::composable]]
+View GlassTextField(StringVariant label, TextEditingValue value, std::function<void(const TextEditingValue&)> on_changed) {
+  if (!on_changed) throw std::invalid_argument("HuxerUI LiquidGlass text field requires a change handler");
+  const auto& style = UseEnvironment<GlassStyle>();
+  auto field = UseEnvironment<TextFieldStyle>();
+  const auto& tokens = UseTheme();
+  const TextFieldLens lens{style, CornerRadii{tokens.shapes.full}, field.focused_border_width,
+                           value.selection.active, tokens.motion.reduced_motion};
+  auto rim = style.border;
+  if (style.backdrop != GlassBackdropMode::Solid) rim.alpha *= 0.60F;
+  field.show_label = false;
+  field.focused_border_width = field.border_width;
+  field.outlined = {
+      .background = Color::Transparent(),
+      .disabled_background = Color::Transparent(),
+      .border = rim,
+      .hovered_border = style.border,
+      .focused_border = rim,
+      .disabled_border = style.border,
+      .corner_radii = lens.radii,
+      .minimum_height = control_height,
+  };
+  field.outlined.disabled_border.alpha *= 0.48F;
+  field.padding.left = std::max(field.padding.left, 14.0F);
+  field.padding.right = std::max(field.padding.right, 14.0F);
+  field.text_style.foreground = style.foreground;
+  field.placeholder_style.foreground = style.foreground;
+  field.placeholder_style.foreground.alpha *= 0.72F;
+  field.disabled_text = style.foreground;
+  field.disabled_text.alpha *= 0.48F;
+  field.disabled_placeholder = field.disabled_text;
+  field.caret = style.focus;
+  field.composition = style.foreground;
+  field.selection = style.focus;
+  field.selection.alpha *= 0.30F;
+  ThemeDefinition theme;
+  theme.Set(std::move(field));
+  return Theme(std::move(theme), TextField(std::move(value))
+      .Label(label).Placeholder(std::move(label))
+      .Variant(TextFieldVariant::Outlined).LineLimits(TextFieldLineLimits::SingleLine())
+      .OnChanged(std::move(on_changed))
+      .With(CornerRadius(lens.radii), lens));
+}
+
 View GlassIconButton(ImageVariant icon, StringVariant semantic_label) {
   return IconButton(std::move(icon), std::move(semantic_label)).With(
       GlassActionSurface{}, GlassPress{}, CornerRadius(22.0F), Frame{.width = control_height, .height = control_height}
@@ -718,6 +1097,61 @@ View GlassToolbar(std::vector<View> actions) {
   return ProvideEnvironment(GlassToolbarEnvironment{true}, Row(std::move(actions)).With(
       Padding(4.0F), Spacing(2.0F), CrossAlign(CrossAxisAlignment::Center),
       CornerRadius(28.0F), GlassSurface{.use_theme_tint = true}
+  ));
+}
+
+[[huxerui::composable]]
+View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selected,
+                          std::function<void(std::size_t)> on_changed) {
+  if (!on_changed) throw std::invalid_argument("HuxerUI LiquidGlass segmented button requires a change handler");
+  const auto& style = UseEnvironment<GlassStyle>();
+  const auto count = labels.size();
+  const Indication indication{
+      .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 2.0F}},
+      .hover = IndicationLayer{.fill = style.hover, .placement = IndicationPlacement::BehindContent},
+  };
+  constexpr float radius = 18.0F;
+  auto tokens = UseTheme();
+  tokens.interactions.focus_ring.color = style.focus;
+  ThemeDefinition theme(std::move(tokens));
+  theme.Set(SegmentedButtonStyle{
+      .background = Color::Transparent(),
+      .selected_background = Color::Transparent(),
+      .label_style = TextStyle{Font::System(13.0F), style.foreground},
+      .selected_label = style.foreground,
+      .border = Border{.width = 0.0F},
+      .selected_border = Border{.width = 0.0F},
+      .padding = EdgeInsets::Symmetric(8.0F, 6.0F),
+      .minimum_height = 2.0F * radius,
+      .corner_radii = CornerRadii{radius},
+      .indication = indication,
+      .selected_indication = indication,
+  });
+  return Theme(std::move(theme), SegmentedButton(std::move(labels), selected)
+      .OnChanged(std::move(on_changed))
+      .With(GlassSurface{.use_theme_tint = true}, CornerRadius(radius), SegmentLens{selected, count, style}));
+}
+
+[[huxerui::composable]]
+View GlassCheckbox(StringVariant label, bool checked, std::function<void(bool)> on_changed) {
+  if (!on_changed) throw std::invalid_argument("HuxerUI LiquidGlass checkbox requires a change handler");
+  const auto& style = UseEnvironment<GlassStyle>();
+  auto tokens = UseTheme();
+  tokens.interactions.focus_ring.color = style.focus;
+  ThemeDefinition theme(std::move(tokens));
+  theme.Set(CheckboxStyle{
+      .size = CheckboxGlass::size,
+      .minimum_interactive_size = control_height,
+      .state_layer_size = CheckboxGlass::size + 4.0F,
+      .checked_background = Color::Transparent(),
+      .checkmark = Color::Transparent(),
+      .unchecked_border = Border{.width = 0.0F},
+      .disabled_checked_background = Color::Transparent(),
+      .disabled_checkmark = Color::Transparent(),
+      .disabled_unchecked_border = Border{.width = 0.0F},
+  });
+  return Theme(std::move(theme), Checkbox(std::move(label), checked).OnChanged(std::move(on_changed)).With(
+      Foreground(style.foreground), CheckboxGlass{checked, style}
   ));
 }
 
@@ -732,7 +1166,7 @@ View GlassSwitch(StringVariant label, bool checked, std::function<void(bool)> on
       Foreground(Color::Rgb(216, 230, 246)),
       Focusable(true),
       Indication{},
-      SwitchGlass{checked},
+      ThemedControl{SwitchGlass{checked}},
       Semantics{
           .role = SemanticRole::Switch,
           .label = std::move(label),
@@ -752,7 +1186,7 @@ View GlassSlider(StringVariant label, float value, std::function<void(float)> on
   return Stack{}.On<SliderEvents::Changed>(std::move(on_changed)).With(
       Frame{.height = control_height, .min_width = 140.0F},
       Focusable(true),
-      SliderGlass{current, range},
+      ThemedControl{SliderGlass{current, range}},
       Semantics{.label = std::move(label)}
   );
 }
@@ -764,6 +1198,12 @@ View GlassTabBar(std::vector<GlassTabItem> items, std::size_t selected, std::fun
     throw std::invalid_argument("HuxerUI LiquidGlass tabs require items, a valid selection, and a change handler");
   }
   const auto& style = UseEnvironment<GlassStyle>();
+  auto bar_fill = style.tab_bar_fill;
+  if (style.backdrop == GlassBackdropMode::Solid) bar_fill.alpha = 1.0F;
+  const bool refracts = style.backdrop == GlassBackdropMode::Refraction;
+  const auto selected_color = refracts ? Color::Rgb(158, 255, 231) : style.foreground;
+  const auto pressed = refracts ? IndicationLayer{.foreground = Color::Rgb(193, 255, 240)}
+                                : IndicationLayer{.fill = style.hover, .placement = IndicationPlacement::BehindContent};
   auto preview = UseState(std::optional<std::size_t>{});
   const auto target = preview->value_or(selected);
   const auto visible_target = target < count ? target : selected;
@@ -793,8 +1233,8 @@ View GlassTabBar(std::vector<GlassTabItem> items, std::size_t selected, std::fun
             MainAlign(MainAxisAlignment::Center),
             CrossAlign(CrossAxisAlignment::Center),
             CornerRadius(24.0F),
-            Foreground(index == visible_target ? Color::Rgb(158, 255, 231) : Color::Rgb(214, 229, 246)),
-            Indication{.press = IndicationLayer{.foreground = Color::Rgb(193, 255, 240)}},
+            Foreground(index == visible_target ? selected_color : Color::Rgb(214, 229, 246)),
+            Indication{.press = pressed},
             Focusable(true),
             Semantics{
                 .role = SemanticRole::Tab,
@@ -811,10 +1251,10 @@ View GlassTabBar(std::vector<GlassTabItem> items, std::size_t selected, std::fun
           Frame{.height = 62.0F},
           Padding(5.0F),
           CrossAlign(CrossAxisAlignment::Stretch),
-          Background(style.tab_bar_fill),
+          Background(bar_fill),
           Border{.color = Color::Rgb(235, 247, 255, 0.28F)},
           CornerRadius(31.0F),
-          TabIndicator{selected, count},
+          TabIndicator{selected, count, style},
           Semantics{.role = SemanticRole::TabList}
       );
 }

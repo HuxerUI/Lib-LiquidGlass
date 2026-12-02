@@ -16,6 +16,7 @@ export import huxerui;
 export namespace huxerui::liquidglass {
     using huxerui::liquidglass::GlassBackdropMode;
     using huxerui::liquidglass::GlassButton;
+    using huxerui::liquidglass::GlassCheckbox;
     using huxerui::liquidglass::GlassIconButton;
     using huxerui::liquidglass::GlassMenu;
     using huxerui::liquidglass::GlassMenuItem;
@@ -24,6 +25,7 @@ export namespace huxerui::liquidglass {
     using huxerui::liquidglass::GlassPopoverContext;
     using huxerui::liquidglass::GlassPopoverFactory;
     using huxerui::liquidglass::GlassPress;
+    using huxerui::liquidglass::GlassSegmentedButton;
     using huxerui::liquidglass::GlassSlider;
     using huxerui::liquidglass::GlassSliderRange;
     using huxerui::liquidglass::GlassStyle;
@@ -31,6 +33,7 @@ export namespace huxerui::liquidglass {
     using huxerui::liquidglass::GlassSwitch;
     using huxerui::liquidglass::GlassTabBar;
     using huxerui::liquidglass::GlassTabItem;
+    using huxerui::liquidglass::GlassTextField;
     using huxerui::liquidglass::GlassToolbar;
     using huxerui::liquidglass::MakeFilter;
     using huxerui::liquidglass::Options;

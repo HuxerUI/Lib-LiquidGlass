@@ -53,7 +53,17 @@ View VolumeControls() {
 }
 ```
 
-- Use `GlassTabBar` for controlled selection with a draggable glass indicator.
+- Use `GlassCheckbox(label, checked, on_changed)` for independently selectable options such as preview filters.
+- Use `GlassSegmentedButton(labels, selected, on_changed)` for mutually exclusive settings such as a filter mode.
+- Use `GlassTabBar` for navigation with a draggable glass indicator.
+
+Use `GlassTextField` for single-line input. Keep the complete editing value in application state so cursor moves,
+selections, and input method composition survive recomposition.
+
+```cpp
+auto note = UseState(TextEditingValue{});
+return glass::GlassTextField("Scene note", note, [note](const TextEditingValue& next) { note = next; });
+```
 
 ## Toolbars and popovers
 
@@ -86,8 +96,9 @@ Pass an optional callback to `context.Dismiss()` to run an action after successf
 
 Set `GlassStyle` with `ThemeDefinition::Set()` to style actions, toolbars, and popovers together. The dark default,
 `GlassStyle::Light()`, and `GlassStyle::HighContrast()` are starting points. `GlassBackdropMode::Blur` uses only
-Gaussian blur, and `GlassBackdropMode::Solid` draws an opaque fill without sampling the backdrop. Reduced motion is
-controlled separately by the HuxerUI theme.
+Gaussian blur, and `GlassBackdropMode::Solid` draws an opaque fill without sampling the backdrop. Switch and slider
+thumbs and the tab selection indicator follow the same mode. Reduced motion is controlled separately by the HuxerUI theme.
+Set `GlassStyle::selected_fill` to tint checked boxes and selected segments. Set `GlassStyle::focus` to change their keyboard focus outline.
 
 ## Custom glass effects
 

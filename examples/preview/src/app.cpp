@@ -163,45 +163,18 @@ View FilterPanel(glass::GlassPopoverContext popover, State<PreviewFilters> filte
   };
   const auto mode = std::ranges::find(modes, current.backdrop) - modes.begin();
 
-  Color mode_fill = style.solid_fill;
-  mode_fill.alpha = 0.32F;
-  Color active_fill = style.focus;
-  active_fill.alpha = 0.20F;
-  Color active_border = style.focus;
-  active_border.alpha = 0.54F;
-  const Indication mode_indication{
-      .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 2.0F}},
-      .hover = IndicationLayer{.fill = style.hover},
-  };
-  ThemeDefinition mode_theme;
-  mode_theme.Set(SegmentedButtonStyle{
-      .background = mode_fill,
-      .selected_background = active_fill,
-      .label_style = TextStyle{Font::System(13.0F), style.foreground},
-      .selected_label = style.foreground,
-      .border = Border{.color = style.border},
-      .selected_border = Border{.color = active_border},
-      .padding = EdgeInsets::Symmetric(8.0F, 6.0F),
-      .minimum_height = 36.0F,
-      .corner_radii = CornerRadii{18.0F},
-      .indication = mode_indication,
-      .selected_indication = mode_indication,
-  });
-
   return Column {
     Text("Preview filters", TextRole::Title).With(Foreground(style.foreground)),
-    Theme(
-        std::move(mode_theme),
-        SegmentedButton({"Refraction", "Blur", "Solid"}, static_cast<std::size_t>(mode)).OnChanged([draft](std::size_t next) {
+    glass::GlassSegmentedButton({"Refraction", "Blur", "Solid"}, static_cast<std::size_t>(mode),
+        [draft](std::size_t next) {
           draft.Update([next](PreviewFilters& value) { value.backdrop = modes[next]; });
-        })
-    ),
-    glass::GlassSwitch("Light background", current.light_background, [draft](bool next) {
+        }),
+    glass::GlassCheckbox("Light background", current.light_background, [draft](bool next) {
       draft.Update([next](PreviewFilters& value) { value.light_background = next; });
-    }).With(Foreground(style.foreground)),
-    glass::GlassSwitch("Show ribbons", current.show_ribbons, [draft](bool next) {
+    }),
+    glass::GlassCheckbox("Show ribbons", current.show_ribbons, [draft](bool next) {
       draft.Update([next](PreviewFilters& value) { value.show_ribbons = next; });
-    }).With(Foreground(style.foreground)),
+    }),
     Row {
       glass::GlassButton("Cancel").OnClick([popover] { popover.Dismiss(); }),
       glass::GlassButton("Apply filters").OnClick([popover, filters, draft] {
@@ -248,6 +221,7 @@ View Preview() {
   auto intensity = UseState(0.82F);
   auto selection = UseState<std::size_t>(0);
   auto saved = UseState(std::array<bool, scenes.size()>{});
+  auto notes = UseState(std::array<TextEditingValue, scenes.size()>{});
   auto filters = UseState(PreviewFilters{});
   const std::size_t selected = selection;
   const auto& scene = scenes[selected];
@@ -295,10 +269,13 @@ View Preview() {
         Text(scene.title, TextRole::Title).With(Foreground(title_color), FontSize(42.0F)),
         Text(scene.description).With(Foreground(body_color)),
         Row {
+          glass::GlassTextField("Scene note", notes->at(selected), [notes, selected](const TextEditingValue& next) {
+            notes.Update([&](auto& values) { values[selected] = next; });
+          }).Key(scene.tab).With(Grow()),
           glass::GlassButton(is_saved ? "Unsave scene" : "Save scene").OnClick([saved, selected] {
             saved.Update([selected](auto& values) { values[selected] = !values[selected]; });
           }).With(Frame{.min_width = 116.0F}),
-        },
+        }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center)),
         Column {
           Text("Ribbon intensity", TextRole::Label).With(
               Foreground(body_color),
