@@ -15,8 +15,13 @@ export import huxerui;
 
 export namespace huxerui::liquidglass {
     using huxerui::liquidglass::GlassBackdropMode;
+    using huxerui::liquidglass::GlassBottomSheet;
+    using huxerui::liquidglass::GlassBottomSheetStyle;
     using huxerui::liquidglass::GlassButton;
     using huxerui::liquidglass::GlassCheckbox;
+    using huxerui::liquidglass::GlassDialog;
+    using huxerui::liquidglass::GlassDialogConfirmRole;
+    using huxerui::liquidglass::GlassDialogMotion;
     using huxerui::liquidglass::GlassIconButton;
     using huxerui::liquidglass::GlassMenu;
     using huxerui::liquidglass::GlassMenuItem;

@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -186,12 +187,62 @@ View FilterPanel(glass::GlassPopoverContext popover, State<PreviewFilters> filte
 }
 
 [[huxerui::composable]]
+View SceneDetailsPanel(BottomSheetContext sheet, const Scene& scene, const std::string& note, bool saved) {
+  const auto& style = UseEnvironment<glass::GlassStyle>();
+  auto secondary = style.foreground;
+  secondary.alpha *= 0.8F;
+  return Column {
+    Text("Scene details", TextRole::Title).With(InheritForeground{}),
+    Row {
+      Image(scene.icon).Tint(style.focus).With(Frame{.width = 24.0F, .height = 24.0F}, Semantics{.hidden = true}),
+      Text(scene.title).With(InheritForeground{}, Grow()),
+      Text(saved ? "Saved" : "Unsaved").With(Foreground(secondary)),
+    }.With(Spacing(10.0F), CrossAlign(CrossAxisAlignment::Center)),
+    Column {
+      Text("Scene note", TextRole::Label).With(InheritForeground{}),
+      Text(note.empty() ? "No note for this scene." : note).With(Foreground(secondary)),
+    }.With(Spacing(4.0F), CrossAlign(CrossAxisAlignment::Stretch)),
+    Flow {
+      Button("Done").OnClick([sheet] { sheet.Dismiss(); }).With(Foreground(style.focus)),
+    }.With(MainAlign(MainAxisAlignment::End)),
+  }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Stretch));
+}
+
+[[huxerui::composable]]
+View SceneDetailsAction(std::size_t selected, State<std::array<TextEditingValue, scenes.size()>> notes, bool saved) {
+  const auto sheets = UseBottomSheet();
+  const auto& glass_style = UseEnvironment<glass::GlassStyle>();
+  auto button = UseEnvironment<ButtonStyle>();
+  button.background = Color::Transparent();
+  button.label_style.foreground = glass_style.focus;
+  button.label_style.decoration = TextDecoration::Underline;
+  button.padding = EdgeInsets::Symmetric(4.0F, 0.0F);
+  button.minimum_height = 44.0F;
+  button.corner_radii = CornerRadii{12.0F};
+  button.indication = Indication{
+      .focus = IndicationLayer{.border = Border{.color = glass_style.focus, .width = 2.0F}},
+      .hover = IndicationLayer{.fill = glass_style.hover, .placement = IndicationPlacement::BehindContent},
+      .press = IndicationLayer{.fill = glass_style.selected_fill, .placement = IndicationPlacement::BehindContent},
+  };
+  ThemeDefinition theme;
+  theme.Set(std::move(button));
+
+  return Theme(std::move(theme), Button("Details").OnClick([sheets, selected, notes, saved] {
+    sheets.Show(glass::GlassBottomSheet([selected, note = notes->at(selected).text, saved](BottomSheetContext sheet) {
+      return SceneDetailsPanel(std::move(sheet), scenes[selected], note, saved);
+    }));
+  }).With(Semantics{.label = "Scene details"}));
+}
+
+[[huxerui::composable]]
 View PreviewToolbar(
     State<std::size_t> selection,
     State<bool> reduce_motion,
-    State<PreviewFilters> filters
+    State<PreviewFilters> filters,
+    std::function<void()> clear_note
 ) {
   const auto popup = UsePopup();
+  const auto dialogs = UseDialog();
   const auto filter_anchor = glass::UseGlassPopoverAnchor();
   const auto menu_anchor = glass::UseGlassPopoverAnchor();
 
@@ -204,12 +255,19 @@ View PreviewToolbar(
           return FilterPanel(std::move(context), filters);
         }, {.gap = 10.0F, .trap_focus = true});
       }).With(filter_anchor, Tooltip("Filters")),
-      glass::GlassIconButton(app::images::more, "More actions").OnClick([popup, menu_anchor, reduce_motion, filters] {
+      glass::GlassIconButton(app::images::more, "More actions").OnClick([
+          popup, menu_anchor, dialogs, reduce_motion, filters, clear_note = std::move(clear_note)
+      ] {
         glass::ShowGlassMenu(popup, menu_anchor, {
             {filters->light_background ? "Dark background" : "Light background", [filters] {
                filters.Update([](PreviewFilters& value) { value.light_background = !value.light_background; });
             }},
             {reduce_motion ? "Enable animations" : "Reduce motion", [reduce_motion] { reduce_motion = !reduce_motion; }},
+            {"Clear scene note", [dialogs, clear_note] {
+               dialogs.Show(glass::GlassDialog("Clear scene note?", "This clears the note for this scene.",
+                                              "Clear note", "Cancel", clear_note,
+                                              glass::GlassDialogConfirmRole::Destructive));
+             }, static_cast<bool>(clear_note)},
         }, {.gap = 10.0F, .trap_focus = true});
       }).With(menu_anchor, Tooltip("More actions")),
   });
@@ -227,6 +285,13 @@ View Preview() {
   const std::size_t selected = selection;
   const auto& scene = scenes[selected];
   const bool is_saved = saved->at(selected);
+  std::function<void()> clear_note;
+  if (!notes->at(selected).text.empty()) {
+    clear_note = [notes, note_validation, selected] {
+      notes.Update([selected](auto& values) { values[selected] = {}; });
+      note_validation.Update([selected](auto& values) { values[selected] = ValidationResult::None(); });
+    };
+  }
   const auto submit_note = [notes, note_validation, saved, selected] {
     const auto result = Required("Enter a scene note.")(notes->at(selected).text);
     note_validation.Update([&](auto& values) { values[selected] = result; });
@@ -245,6 +310,10 @@ View Preview() {
   auto glass_style = filter.light_background ? glass::GlassStyle::Light() : glass::GlassStyle::Default();
   glass_style.backdrop = filter.backdrop;
   definition.Set(glass_style);
+  definition.Set(glass::GlassBottomSheetStyle(glass_style, UseEnvironment<BottomSheetStyle>()));
+  auto dialog_style = UseEnvironment<DialogStyle>();
+  dialog_style.motion = glass::GlassDialogMotion();
+  definition.Set(dialog_style);
   // The setting changes motion for the preview. The switch follows the inherited motion preference.
   ThemeDefinition switch_definition(inherited_theme);
   definition.Set(SystemBarsAppearance{
@@ -273,11 +342,14 @@ View Preview() {
     Column {
       Row {
         Text("Liquid Glass", TextRole::Title).LineLimit(1).With(FontSize(20.0F), Foreground(title_color), Grow()),
-        PreviewToolbar(selection, reduce_motion, filters),
+        PreviewToolbar(selection, reduce_motion, filters, std::move(clear_note)),
       }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Center)),
       ScrollView(Column {
         Text(scene.title, TextRole::Title).With(Foreground(title_color), FontSize(42.0F)),
-        Text(scene.description).With(Foreground(body_color)),
+        Row {
+          Text(scene.description).With(Foreground(body_color)),
+          SceneDetailsAction(selected, notes, is_saved).With(LayoutPriority{1.0F}),
+        }.With(Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center)),
         Row {
           glass::GlassTextField(
               "Scene note", notes->at(selected), [notes, note_validation, selected](const TextEditingValue& next) {

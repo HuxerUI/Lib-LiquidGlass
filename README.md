@@ -100,12 +100,56 @@ View SceneToolbar(ImageVariant next_icon, ImageVariant filters_icon, std::functi
 Pass an optional callback to `context.Dismiss()` to run an action after successful dismissal.
 `ShowGlassMenu()` takes the same anchor type and adds arrow-key navigation for menu items.
 
+## Dialogs and bottom sheets
+
+Use `GlassDialog()` with the SDK's modal dialog presenter when an action needs confirmation. Its actions share one
+glass surface. To use the glass transition, set the following override in the theme that encloses the presenter.
+
+```cpp
+auto dialog_style = UseEnvironment<DialogStyle>();
+dialog_style.motion = glass::GlassDialogMotion();
+definition.Set(dialog_style);
+```
+
+Capture the presenter under that theme with `UseDialog()`. The transition follows the SDK's reduced-motion setting.
+Use `GlassDialogConfirmRole::Destructive` to identify an irreversible confirmation with the theme's error accent.
+
+```cpp
+auto dialogs = UseDialog();
+return glass::GlassButton("Clear note").OnClick([dialogs, clear_note] {
+  dialogs.Show(glass::GlassDialog("Clear scene note?", "This clears the note for this scene.",
+                                "Clear note", "Cancel", clear_note, glass::GlassDialogConfirmRole::Destructive));
+});
+```
+
+Use `GlassBottomSheet()` to present scrollable content above the bottom safe area. Set the sheet appearance
+in the surrounding theme. Drag the handle downward to dismiss the sheet.
+
+```cpp
+definition.Set(glass::GlassBottomSheetStyle(UseEnvironment<glass::GlassStyle>(), UseEnvironment<BottomSheetStyle>()));
+```
+
+Capture the presenter under that theme with `UseBottomSheet()`.
+
+```cpp
+auto sheets = UseBottomSheet();
+return glass::GlassButton("Scene details").OnClick([sheets] {
+  sheets.Show(glass::GlassBottomSheet([](BottomSheetContext sheet) {
+    return Column {
+      Text("Scene details", TextRole::Title).With(InheritForeground{}),
+      Text("A soft aurora over a quiet horizon.").With(InheritForeground{}),
+      Button("Done").OnClick([sheet] { sheet.Dismiss(); }),
+    }.With(Spacing(12.0F), CrossAlign(CrossAxisAlignment::Stretch));
+  }));
+});
+```
+
 Set `GlassStyle` with `ThemeDefinition::Set()` to style actions, toolbars, and popovers together. The dark default,
 `GlassStyle::Light()`, and `GlassStyle::HighContrast()` are starting points. `GlassBackdropMode::Blur` uses only
 Gaussian blur, and `GlassBackdropMode::Solid` draws an opaque fill without sampling the backdrop. Switch and slider
 thumbs and the tab selection indicator follow the same mode. Reduced motion is controlled separately by the HuxerUI theme.
 Set `GlassStyle::selected_fill` to tint checked boxes and selected segments. Set `GlassStyle::focus` to change their keyboard focus outline.
-Set `GlassStyle::error` for the text field's invalid tint, caret, and message.
+Set `GlassStyle::error` for invalid text fields and destructive dialog action labels.
 
 ## Custom glass effects
 

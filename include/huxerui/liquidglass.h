@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// @brief Liquid glass materials, controls, and anchored popovers for HuxerUI.
+/// @brief Liquid glass materials, controls, and presentations for HuxerUI.
 ///
 /// Include <huxerui/liquidglass.h> and link HuxerUI::LiquidGlass, or import LiquidGlass in an mcpp project.
 /// Use the ready-made controls or compose a custom control with GlassSurface and GlassPress. Supply a GlassStyle
@@ -86,7 +86,7 @@ struct GlassStyle {
   Color tab_bar_fill = Color::Rgb(14, 20, 36, 0.25F);
   /// Fill applied to the checked box and the selected segment, including opacity.
   Color selected_fill = Color::Rgb(177, 225, 255, 0.36F);
-  /// Accent color for the glass tint, caret, and message when a glass text field is invalid.
+  /// Accent color for invalid text fields and destructive dialog action labels.
   Color error = Color::Rgb(255, 170, 176);
 
   /// @brief Returns the dark style used when no GlassStyle is supplied by the active theme.
@@ -302,6 +302,57 @@ struct GlassTabItem {
 /// @return The tab bar View.
 /// @throws std::invalid_argument If items is empty, selected is out of range, or on_changed is empty.
 View GlassTabBar(std::vector<GlassTabItem> items, std::size_t selected, std::function<void(std::size_t)> on_changed);
+
+/// @brief Selects the appearance of the confirmation action in a glass dialog.
+enum class GlassDialogConfirmRole {
+  /// Highlights an ordinary confirmation with the glass accent.
+  Standard,
+  /// Marks a destructive confirmation with GlassStyle::error.
+  Destructive,
+};
+
+/// @brief Creates the content factory for a modal glass confirmation dialog.
+///
+/// Present it with DialogHandle::Show() to inherit the window's modal barrier, focus, and dismissal behavior.
+/// Set DialogStyle::motion to GlassDialogMotion() in the presenter's theme for the glass dialog transition.
+/// Only the confirmation action invokes the callback, after the SDK accepts the dismissal.
+/// @param title Visible heading for the decision.
+/// @param message Text explaining the effect of confirmation.
+/// @param confirm_label Label of the confirmation button.
+/// @param cancel_label Label of the cancel button.
+/// @param on_confirm Handler invoked once when the dialog is confirmed.
+/// @param confirm_role Appearance of the confirmation button.
+/// @return A dialog content factory that follows the active GlassStyle.
+/// @throws std::invalid_argument If on_confirm is empty.
+DialogFactory GlassDialog(StringVariant title, StringVariant message, StringVariant confirm_label,
+                         StringVariant cancel_label, std::function<void()> on_confirm,
+                         GlassDialogConfirmRole confirm_role = GlassDialogConfirmRole::Standard);
+
+/// @brief Creates a short scale and fade transition for a glass confirmation dialog.
+///
+/// Set DialogStyle::motion in the active theme before capturing the presenter with UseDialog().
+/// The SDK skips the transition when the theme requests reduced motion.
+/// @return Motion that expands from the dialog center on entry and contracts on dismissal at center placement.
+PresentationMotion GlassDialogMotion();
+
+/// @brief Adapts the SDK bottom-sheet style for floating glass content.
+///
+/// Set the returned style with ThemeDefinition::Set() before acquiring the presenter with UseBottomSheet().
+/// The drag handle stays above the glass panel and uses the SDK's dismissal gesture.
+/// @param glass Active glass palette for the drag handle.
+/// @param style Base style that supplies the scrim and motion.
+/// @return A transparent SDK sheet style with a visible handle and a desktop width limit.
+BottomSheetStyle GlassBottomSheetStyle(const GlassStyle& glass, BottomSheetStyle style = BottomSheetStyle::Default());
+
+/// @brief Creates a scrollable glass panel for the SDK's modal bottom sheet.
+///
+/// Install GlassBottomSheetStyle() in the presenter's theme, then pass the returned factory to BottomSheetHandle::Show().
+/// The SDK manages the bottom safe area, modal focus, motion and dismissal. The panel scrolls when its content exceeds
+/// the available height. Standard buttons inside the panel inherit a translucent fill and the glass focus color.
+/// @param content Nonempty factory that builds the sheet's content with its dismissal context.
+/// @return A bottom-sheet factory that uses the active GlassStyle.
+/// @throws std::invalid_argument If content is empty.
+BottomSheetFactory GlassBottomSheet(BottomSheetFactory content);
 
 /// @brief One action in a glass menu.
 struct GlassMenuItem {
