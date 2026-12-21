@@ -2,6 +2,14 @@
 
 Lib-LiquidGlass brings real-time liquid glass materials and interactive controls to HuxerUI. Its glass surfaces refract the content behind them, combining blur, chromatic dispersion, and a directional rim highlight. Use the built-in controls or apply the material and press feedback to your own views.
 
+## Showcase
+
+![The glass lens follows a drag from Aurora to Tide and back to Dusk before the scene changes on release](docs/showcase/glass-controls.webp)
+
+Press and hold the active tab in the [preview app](examples/preview), then drag across the bottom bar. The glass lens follows your pointer as you reverse direction. Release over **Dusk** or **Tide** to switch scenes.
+
+Drag **Ribbon intensity** to adjust the background, or open **Preview filters** to compare refraction, blur, and solid fills.
+
 ## Integration
 
 After declaring your application target, add `HuxerUI::LiquidGlass` with one of the following CMake calls. Replace `your_app` with your target name. Use either `TAG` or `COMMIT` for the Git dependency.
