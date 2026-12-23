@@ -48,10 +48,12 @@ View GlassBottomSheetContent(BottomSheetContext sheet, const BottomSheetFactory&
   auto button = UseEnvironment<ButtonStyle>();
   auto pressed = glass.foreground;
   pressed.alpha *= 0.17F;
-  button.background = glass.hover;
+  button.normal = SurfaceStyle{
+      .background = glass.hover,
+      .corner_radii = CornerRadii{24.0F},
+  };
   button.label_style.foreground = glass.foreground;
   button.minimum_height = 48.0F;
-  button.corner_radii = CornerRadii{24.0F};
   button.indication = Indication{
       .hover = IndicationLayer{.fill = glass.hover, .placement = IndicationPlacement::BehindContent},
       .press = IndicationLayer{.fill = pressed, .placement = IndicationPlacement::BehindContent},
@@ -81,9 +83,11 @@ View GlassBottomSheetContent(BottomSheetContext sheet, const BottomSheetFactory&
 } // namespace
 
 BottomSheetStyle GlassBottomSheetStyle(const GlassStyle& glass, BottomSheetStyle style) {
-  style.background = Color::Transparent();
-  style.shadow = Shadow{Color::Transparent(), {}, 0.0F, 0.0F};
-  style.corner_radii = {};
+  style.surface = SurfaceStyle{
+      .background = Color::Transparent(),
+      .corner_radii = CornerRadii{},
+      .shadow = Shadow{Color::Transparent(), {}, 0.0F, 0.0F},
+  };
   style.drag_handle = glass.foreground;
   style.drag_handle.alpha *= 0.46F;
   style.drag_handle_size = Size{32.0F, 4.0F};

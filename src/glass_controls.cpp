@@ -34,9 +34,9 @@ struct GlassActionSurface {
   void Configure(ModifierContext& context) const {
     const auto& style = context.GetEnvironment<GlassStyle>();
     if (context.GetEnvironment<GlassToolbarEnvironment>().shared_surface) {
-      context.Apply(Background(Color::Transparent()));
+      context.Apply(Background(Color::Transparent()), Shadow{Color::Transparent()});
     } else {
-      context.Apply(GlassSurface{.use_theme_tint = true});
+      context.Apply(GlassSurface{.use_theme_tint = true}, Shadow{Color::Transparent()});
     }
     context.Apply(Foreground(style.foreground));
   }
@@ -1091,7 +1091,7 @@ View GlassTextField(StringVariant label, TextEditingValue value,
   const bool has_supporting_text = invalid || options.validation.status == ValidationStatus::Pending;
   auto rim = style.border;
   if (style.backdrop != GlassBackdropMode::Solid) rim.alpha *= 0.60F;
-  field.show_label = false;
+  field.label_placement = TextFieldLabelPlacement::Hidden;
   field.focused_border_width = field.border_width;
   field.outlined = {
       .background = Color::Transparent(),
@@ -1165,6 +1165,7 @@ View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selecte
   tokens.interactions.focus_ring.color = style.focus;
   ThemeDefinition theme(std::move(tokens));
   theme.Set(SegmentedButtonStyle{
+      .corner_radii = CornerRadii{radius},
       .background = Color::Transparent(),
       .selected_background = Color::Transparent(),
       .label_style = TextStyle{Font::System(13.0F), style.foreground},
@@ -1173,7 +1174,6 @@ View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selecte
       .selected_border = Border{.width = 0.0F},
       .padding = EdgeInsets::Symmetric(8.0F, 6.0F),
       .minimum_height = 2.0F * radius,
-      .corner_radii = CornerRadii{radius},
       .indication = indication,
       .selected_indication = indication,
   });

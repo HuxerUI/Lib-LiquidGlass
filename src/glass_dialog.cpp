@@ -33,12 +33,14 @@ View GlassDialogContent(DialogContext dialog, const StringVariant& title, const 
   Color press_fill = glass.hover;
   press_fill.alpha = glass.hover.alpha + (1.0F - glass.hover.alpha) * 0.12F;
   action_theme.Set(ButtonStyle{
-      .background = action_fill,
+      .normal = SurfaceStyle{
+          .background = action_fill,
+          .corner_radii = CornerRadii{24.0F},
+      },
       .label_style = std::move(label_style),
       .padding = EdgeInsets::Symmetric(16.0F, 8.0F),
       .minimum_width = 96.0F,
       .minimum_height = 48.0F,
-      .corner_radii = CornerRadii{24.0F},
       .indication = Indication{
           .hover = IndicationLayer{.fill = glass.hover, .placement = IndicationPlacement::BehindContent},
           .press = IndicationLayer{.fill = press_fill, .placement = IndicationPlacement::BehindContent},
@@ -76,9 +78,12 @@ View GlassDialogContent(DialogContext dialog, const StringVariant& title, const 
 
 PresentationMotion GlassDialogMotion() {
   return {
-      .initial_scale = 0.94F,
-      .enter = TweenSpec{.duration = 0.20, .easing = Easing::EaseOut},
-      .exit = TweenSpec{.duration = 0.13, .easing = Easing::EaseIn},
+      .enter = PresentationEffect{TweenSpec{.duration = 0.20, .easing = Easing::EaseOut}}
+          .Opacity(0.0F)
+          .Scale(0.94F),
+      .exit = PresentationEffect{TweenSpec{.duration = 0.13, .easing = Easing::EaseIn}}
+          .Opacity(0.0F)
+          .Scale(0.94F),
   };
 }
 

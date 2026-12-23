@@ -213,12 +213,14 @@ View SceneDetailsAction(std::size_t selected, State<std::array<TextEditingValue,
   const auto sheets = UseBottomSheet();
   const auto& glass_style = UseEnvironment<glass::GlassStyle>();
   auto button = UseEnvironment<ButtonStyle>();
-  button.background = Color::Transparent();
+  button.normal = SurfaceStyle{
+      .background = Color::Transparent(),
+      .corner_radii = CornerRadii{12.0F},
+  };
   button.label_style.foreground = glass_style.focus;
   button.label_style.decoration = TextDecoration::Underline;
   button.padding = EdgeInsets::Symmetric(4.0F, 0.0F);
   button.minimum_height = 44.0F;
-  button.corner_radii = CornerRadii{12.0F};
   button.indication = Indication{
       .focus = IndicationLayer{.border = Border{.color = glass_style.focus, .width = 2.0F}},
       .hover = IndicationLayer{.fill = glass_style.hover, .placement = IndicationPlacement::BehindContent},
