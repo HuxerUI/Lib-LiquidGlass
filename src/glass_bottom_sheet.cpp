@@ -75,7 +75,7 @@ View GlassBottomSheetContent(BottomSheetContext sheet, const BottomSheetFactory&
                        .highlight = 0.24F},
             .use_theme_tint = true,
         },
-        Border{.color = rim}
+        Border(rim)
     )
   }.LayoutValue<SheetHandleExtent>(handle_extent).With(Padding{EdgeInsets{0.0F, 12.0F, 12.0F, 12.0F}});
 }

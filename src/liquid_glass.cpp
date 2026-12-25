@@ -189,7 +189,7 @@ void GlassSurface::Configure(ModifierContext& context) const {
     fill.alpha = 1.0F;
     break;
   }
-  context.Apply(Background(fill), Border{.color = style.border});
+  context.Apply(Background(fill), Border(style.border));
 }
 
 } // namespace huxerui::liquidglass

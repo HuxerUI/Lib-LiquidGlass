@@ -222,7 +222,7 @@ View SceneDetailsAction(std::size_t selected, State<std::array<TextEditingValue,
   button.padding = EdgeInsets::Symmetric(4.0F, 0.0F);
   button.minimum_height = 44.0F;
   button.indication = Indication{
-      .focus = IndicationLayer{.border = Border{.color = glass_style.focus, .width = 2.0F}},
+      .focus = IndicationLayer{.border = Border(glass_style.focus, 2.0F)},
       .hover = IndicationLayer{.fill = glass_style.hover, .placement = IndicationPlacement::BehindContent},
       .press = IndicationLayer{.fill = glass_style.selected_fill, .placement = IndicationPlacement::BehindContent},
   };

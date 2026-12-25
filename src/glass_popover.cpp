@@ -449,7 +449,7 @@ View GlassMenuContent(GlassPopoverContext popover, const std::vector<GlassMenuIt
         CrossAlign(CrossAxisAlignment::Center),
         CornerRadius(13.0F),
         Indication{
-            .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 2.0F}},
+            .focus = IndicationLayer{.border = Border(style.focus, 2.0F)},
             .hover = IndicationLayer{.fill = style.hover},
             .press = IndicationLayer{.fill = pressed},
         },
@@ -640,7 +640,7 @@ View SelectChoices(const std::vector<StringVariant>& options, std::size_t select
               Spacing(8.0F), CrossAlign(CrossAxisAlignment::Center), CornerRadius(15.0F),
               Background(active ? fill : Color::Transparent()),
               Indication{
-                  .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 1.5F}},
+                  .focus = IndicationLayer{.border = Border(style.focus, 1.5F)},
                   .hover = IndicationLayer{.fill = style.hover},
               },
               Semantics{.role = SemanticRole::ListItem, .label = options[index], .selected = active,

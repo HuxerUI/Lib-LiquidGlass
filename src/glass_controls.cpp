@@ -1005,7 +1005,7 @@ struct TabIndicator {
 void GlassPress::Configure(ModifierContext& context) const {
   const auto& style = context.GetEnvironment<GlassStyle>();
   context.Apply(Indication{
-      .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 2.0F}},
+      .focus = IndicationLayer{.border = Border(style.focus, 2.0F)},
       .hover = IndicationLayer{
           .fill = style.hover,
           .placement = IndicationPlacement::BehindContent,
@@ -1157,7 +1157,7 @@ View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selecte
   const auto& style = UseEnvironment<GlassStyle>();
   const auto count = labels.size();
   const Indication indication{
-      .focus = IndicationLayer{.border = Border{.color = style.focus, .width = 2.0F}},
+      .focus = IndicationLayer{.border = Border(style.focus, 2.0F)},
       .hover = IndicationLayer{.fill = style.hover, .placement = IndicationPlacement::BehindContent},
   };
   constexpr float radius = 18.0F;
@@ -1170,8 +1170,8 @@ View GlassSegmentedButton(std::vector<StringVariant> labels, std::size_t selecte
       .selected_background = Color::Transparent(),
       .label_style = TextStyle{Font::System(13.0F), style.foreground},
       .selected_label = style.foreground,
-      .border = Border{.width = 0.0F},
-      .selected_border = Border{.width = 0.0F},
+      .border = Border{},
+      .selected_border = Border{},
       .padding = EdgeInsets::Symmetric(8.0F, 6.0F),
       .minimum_height = 2.0F * radius,
       .indication = indication,
@@ -1195,10 +1195,10 @@ View GlassCheckbox(StringVariant label, bool checked, std::function<void(bool)> 
       .state_layer_size = CheckboxGlass::size + 4.0F,
       .checked_background = Color::Transparent(),
       .checkmark = Color::Transparent(),
-      .unchecked_border = Border{.width = 0.0F},
+      .unchecked_border = Border{},
       .disabled_checked_background = Color::Transparent(),
       .disabled_checkmark = Color::Transparent(),
-      .disabled_unchecked_border = Border{.width = 0.0F},
+      .disabled_unchecked_border = Border{},
   });
   return Theme(std::move(theme), Checkbox(std::move(label), checked).OnChanged(std::move(on_changed)).With(
       Foreground(style.foreground), CheckboxGlass{checked, style}
@@ -1302,7 +1302,7 @@ View GlassTabBar(std::vector<GlassTabItem> items, std::size_t selected, std::fun
           Padding(5.0F),
           CrossAlign(CrossAxisAlignment::Stretch),
           Background(bar_fill),
-          Border{.color = Color::Rgb(235, 247, 255, 0.28F)},
+          Border(Color::Rgb(235, 247, 255, 0.28F)),
           CornerRadius(31.0F),
           TabIndicator{selected, count, style},
           Semantics{.role = SemanticRole::TabList}
